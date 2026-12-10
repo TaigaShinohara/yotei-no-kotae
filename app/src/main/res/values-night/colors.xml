@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark yohaku tokens (tokens.json "dark"). -->
+    <color name="widget_surface">#1C1C1E</color>
+    <color name="widget_text">#F2F2F0</color>
+    <color name="widget_sub">#98989F</color>
+    <color name="widget_accent">#F2F2F0</color>
+    <color name="widget_add_text">#0E0E0D</color>
+</resources>

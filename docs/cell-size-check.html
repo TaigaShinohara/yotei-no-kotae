@@ -1,0 +1,56 @@
+<style>
+*{box-sizing:border-box}
+:root{--pink:#c2185b;--pink-bg:#fce7f1;--org:#e65100;--org-bg:#ffedd9;--pur:#6a1b9a;--pur-bg:#f1e6f7;--sky:#0277bd;--sky-bg:#e0f2fb}
+html[data-theme="dark"]{--pink:#f78fb8;--pink-bg:#3d2230;--org:#ffab7a;--org-bg:#402a1c;--pur:#ce9be8;--pur-bg:#2f2140;--sky:#7cc7f0;--sky-bg:#1d3242}
+body{font-family:"Optimistic AI VF",system-ui,sans-serif;font-size:16px;line-height:1.6;color:var(--hatch-widget-text)}
+.pill{display:inline-block;background:var(--pink);color:#fff;font-weight:700;font-size:13px;padding:4px 12px;border-radius:999px}
+h1{font-size:21px;color:var(--pink);margin:12px 0 6px}
+.big{font-size:16.5px;font-weight:700}
+.small{color:var(--hatch-widget-muted);font-size:13.5px}
+.phone{width:350px;max-width:100%;margin:10px auto;border:1px solid var(--hatch-widget-border);border-radius:14px;padding:8px 6px;background:var(--hatch-widget-surface)}
+.wk{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.cell{min-height:74px;border-radius:6px;padding:3px 3px 2px;background:var(--hatch-widget-surface-muted);overflow:hidden}
+.cell .d{font-size:13px;font-weight:700;line-height:1.2}
+.cell.today{outline:2px solid var(--pink);background:var(--pink-bg)}
+.ev{font-size:10.5px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.ev .t{color:var(--hatch-widget-muted);font-size:9.5px}
+.own{color:var(--pur);font-weight:700}
+.cpl{color:var(--pink);font-weight:700}
+.plus{font-size:10px;color:var(--hatch-widget-muted)}
+.lab{font-weight:700;color:var(--pur);margin-top:16px}
+.warn{background:var(--org-bg);border-radius:12px;padding:12px 14px;margin:12px 0}
+.new{background:var(--pink-bg);border-radius:12px;padding:12px 14px;margin:12px 0}
+.kv{background:var(--sky-bg);border-radius:12px;padding:12px 14px;margin-top:12px}
+.hr{height:1px;background:var(--hatch-widget-border);margin:16px 0}
+</style>
+<span class="pill">報告 ・ 実寸チェック結果</span>
+<h1>セルの実寸、測った。時刻を入れると名前が切れる。</h1>
+<p class="big">スマホ幅（350px）で1週間を実寸再現した結果：<br>今の仕様「時刻＋名前 最大2件」だと、名前は <span style="color:var(--org)">4文字ほどで「…」</span> になる。</p>
+<p class="small">※予定名は大河の実際の予定の種類（クリニック／乗馬／れい送り等）で作ったサンプル。文字サイズは下げない前提（10.5px）で固定。</p>
+
+<div class="lab">A案：いまの仕様（時刻＋名前）</div>
+<div class="phone"><div class="wk">
+<div class="cell"><div class="d">7</div><div class="ev"><span class="t">12:00</span> <span class="own">クリニ…</span></div></div>
+<div class="cell"><div class="d">8</div><div class="ev"><span class="t">8:20</span> <span class="cpl">れい送…</span></div><div class="ev"><span class="t">18:00</span> <span class="cpl">れい迎…</span></div></div>
+<div class="cell"><div class="d">9</div><div class="ev"><span class="t">10:00</span> <span class="own">ハロー…</span></div></div>
+<div class="cell today"><div class="d">10</div><div class="ev"><span class="t">14:00</span> <span class="own">買い物</span></div></div>
+<div class="cell"><div class="d">11</div><div class="ev"><span class="t">9:40</span> <span class="own">乗馬</span></div><div class="ev"><span class="t">8:20</span> <span class="cpl">れい送…</span></div><div class="plus">+1</div></div>
+<div class="cell"><div class="d">12</div></div>
+<div class="cell"><div class="d">13</div><div class="ev"><span class="t">終日</span> <span class="own">実家へ…</span></div></div>
+</div></div>
+<p class="small">「クリニック」が「クリニ…」、「ハローワーク」が「ハロー…」。何の予定か当てるゲームになってる。これだと柱の「読める」が崩れる。</p>
+
+<div class="lab">B案：セルは名前だけ（時刻は下のタイムラインで見る）</div>
+<div class="phone"><div class="wk">
+<div class="cell"><div class="d">7</div><div class="ev"><span class="own">クリニック</span></div></div>
+<div class="cell"><div class="d">8</div><div class="ev"><span class="cpl">れい送り</span></div><div class="ev"><span class="cpl">れい迎え</span></div></div>
+<div class="cell"><div class="d">9</div><div class="ev"><span class="own">ハロー…</span></div></div>
+<div class="cell today"><div class="d">10</div><div class="ev"><span class="own">買い物</span></div></div>
+<div class="cell"><div class="d">11</div><div class="ev"><span class="own">乗馬</span></div><div class="ev"><span class="cpl">れい送り</span></div><div class="plus">+1</div></div>
+<div class="cell"><div class="d">12</div></div>
+<div class="cell"><div class="d">13</div><div class="ev"><span class="own">実家へ行く</span></div></div>
+</div></div>
+<p class="small">名前はほぼ全文読める（長い名前だけ最後が切れる）。時刻は、その日を選べば下のタイムラインに全部出る — 役割分担としてはこっちが自然。</p>
+
+<div class="new"><b>パソパソの推し：B案。</b> セル＝名前だけにして「読める」を守る。時刻を落とすんじゃなく、置き場所をタイムラインへ移すだけ。</div>
+<div class="kv"><b style="color:var(--sky)">ついでに：</b> これは v4 採用とは別の1件。さっきの「v4を採用するか」の質問と合わせて、数字2つで答えてもらえれば両方反映するよ。</div>
