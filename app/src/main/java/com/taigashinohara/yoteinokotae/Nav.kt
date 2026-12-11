@@ -86,8 +86,16 @@ object UndoWindow {
         remainingMillis(deletedAtMillis, nowMillis, windowMs) == 0L
 }
 
-/** One undoable deletion: the event plus when it was deleted. */
-data class UndoEntry(val event: CalEvent, val deletedAtMillis: Long)
+/**
+ * One undoable deletion: the event plus when it was deleted.
+ * [isOccurrence] marks a "この回だけ削除": [event] is then the series as it
+ * was before the exception was added, and undo writes it back whole.
+ */
+data class UndoEntry(
+    val event: CalEvent,
+    val deletedAtMillis: Long,
+    val isOccurrence: Boolean = false,
+)
 
 /**
  * The editor's main input fields, snapshotted so a configuration

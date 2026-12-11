@@ -10,6 +10,8 @@ data class QuickParsed(
     /** Null when only a start was given; the editor applies its default length. */
     val endMinutes: Int?,
     val title: String,
+    /** True only when the text named a date; otherwise [date] is today and must not override the form. */
+    val hasDate: Boolean = false,
 )
 
 /**
@@ -140,6 +142,6 @@ object QuickParse {
         if (title.startsWith("から")) title = title.removePrefix("から").trim()
         if (title.startsWith("まで")) title = title.removePrefix("まで").trim()
         if (title.endsWith("から")) title = title.removeSuffix("から").trim()
-        return QuickParsed(date ?: today, start, end, title)
+        return QuickParsed(date ?: today, start, end, title, hasDate = date != null)
     }
 }
