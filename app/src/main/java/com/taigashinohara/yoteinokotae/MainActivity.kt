@@ -28,6 +28,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.time.Clock
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
@@ -106,8 +107,8 @@ class MainActivity : Activity() {
     /** Named local calendars (GAP-11) and event templates (GAP-12). */
     val calendarBook: CalendarBook by lazy { CalendarBook(File(filesDir, "calendars.json")) }
     val templateStore: TemplateStore by lazy { TemplateStore(File(filesDir, "templates.json")) }
-    private var displayedMonth: YearMonth = YearMonth.now()
-    private var selectedDate: LocalDate = LocalDate.now()
+    private var displayedMonth: YearMonth = YearMonth.now(wallClock)
+    private var selectedDate: LocalDate = LocalDate.now(wallClock)
     private val handler = Handler(Looper.getMainLooper())
     /** Undoable deletions, each stamped with its deletion time; the
      * 30s window is measured from that stamp (TRANS-02). */
@@ -199,11 +200,9 @@ class MainActivity : Activity() {
         lastNightMask = resources.configuration.uiMode and
             android.content.res.Configuration.UI_MODE_NIGHT_MASK
         ReminderScheduler.reschedule(this, core)
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            try {
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 501)
-            } catch (e: Exception) { /* older/odd devices */ }
-        }
+        // Notifications are asked only when a reminder is actually saved
+        // (see explainNotificationsIfNeeded). Asking at launch, before
+        // any event exists, is the first thing a new person sees.
         maybeAutoFetchIcal()
         // Process-death restore (TRANS-03): rebuild the screen the
         // user was on — month, selection, and the editor's draft
@@ -271,6 +270,45 @@ class MainActivity : Activity() {
         (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager)
             .areNotificationsEnabled()
     } catch (e: Exception) { true }
+
+    /** Asked at most once from inside the app. After that, the system
+     *  settings screen is the only way back. */
+    private var notifPrompted: Boolean
+        get() = prefs.getBoolean("notif_prompted", false)
+        set(v) = prefs.edit().putBoolean("notif_prompted", v).apply()
+
+    /**
+     * A reminder that can never appear should be said in plain words,
+     * at the moment it is saved — not as a permission dialog on launch.
+     */
+    private fun explainNotificationsIfNeeded(hasReminder: Boolean) {
+        if (!hasReminder || notificationsEnabled()) return
+        val openSettings = {
+            try {
+                startActivity(
+                    Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                )
+            } catch (e: Exception) {
+                Toast.makeText(this, "設定画面を開けませんでした", Toast.LENGTH_SHORT).show()
+            }
+        }
+        showStyledDialog(
+            android.app.AlertDialog.Builder(this)
+                .setMessage("通知がオフなので、この予定の知らせは届きません。許可しますか？")
+                .setPositiveButton("許可する") { _, _ ->
+                    if (android.os.Build.VERSION.SDK_INT >= 33 && !notifPrompted) {
+                        notifPrompted = true
+                        try {
+                            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 501)
+                        } catch (e: Exception) { openSettings() }
+                    } else {
+                        openSettings()
+                    }
+                }
+                .setNegativeButton("今はしない", null)
+        )
+    }
 
     /**
      * USE-04: a failed save must not look like success. Called after
@@ -535,8 +573,8 @@ class MainActivity : Activity() {
         if (nav.current is ScreenState.Editor && editorDirtyCheck?.invoke() == true) {
             showStyledDialog(
                 android.app.AlertDialog.Builder(this)
-                    .setMessage("入力した内容を破棄しますか？")
-                    .setPositiveButton("破棄する") { _, _ -> doGoBack() }
+                    .setMessage("入力をやめますか？ここまでの内容は残りません。")
+                    .setPositiveButton("やめて戻る") { _, _ -> doGoBack() }
                     .setNegativeButton("続ける", null),
                 destructivePositive = true
             )
@@ -736,6 +774,30 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
+    /**
+     * A chip that shares a row equally with its siblings. The platform
+     * button min-width (88dp) otherwise crushes the last chip
+     * ("18:00" / "その他") onto several lines.
+     */
+    private fun crowdChip(label: String, onClick: () -> Unit): Button =
+        flatButton(label, chipBg, dark, 999, onClick).apply {
+            textSize = 14f
+            minWidth = 0
+            minimumWidth = 0
+            minimumHeight = 0
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(2), 0, dp(2), 0)
+        }
+
+    private fun addCrowdRow(row: LinearLayout, buttons: List<Button>) {
+        buttons.forEachIndexed { i, b ->
+            val lp = LinearLayout.LayoutParams(0, dp(48), 1f)
+            if (i < buttons.lastIndex) lp.marginEnd = dp(6)
+            row.addView(b, lp)
+        }
+    }
+
     /** Borderless flat text button (iOS nav-bar style). */
     private fun plainButton(label: String, sizeSp: Float, txtColor: Int, onClick: () -> Unit): Button =
         Button(this).apply {
@@ -886,7 +948,7 @@ class MainActivity : Activity() {
         // Header (yohaku style): a small quiet greeting line, a big month
         // title, and white circle buttons with hairline borders. Month
         // moves by swipe; the number button jumps back to today.
-        val todayNow = LocalDate.now()
+        val todayNow = LocalDate.now(wallClock)
         val todayDow = listOf("月", "火", "水", "木", "金", "土", "日")[todayNow.dayOfWeek.value - 1]
         val greeting = text(
             "${todayNow.monthValue}月${todayNow.dayOfMonth}日（$todayDow）" +
@@ -920,7 +982,7 @@ class MainActivity : Activity() {
         }
         homeTitleView = title
         header.addView(title)
-        val yearLabel = text("${displayedMonth.year}", 13f, grayText).apply {
+        val yearLabel = text(yearChoiceLabel(displayedMonth.year), 13f, grayText).apply {
             setPadding(0, 0, dp(10), 0)
             isClickable = true
             setOnClickListener { showMonthJump() }
@@ -930,9 +992,9 @@ class MainActivity : Activity() {
         if (anim == ScreenAnim.ENTER || anim == ScreenAnim.BACK) focusForScreenReader(title)
         val todayBtn = circleBtn("今日") {
             val prevDate = selectedDate
-            selectedDate = LocalDate.now()
-            if (YearMonth.now() == displayedMonth) refreshHomeSelection(prevDate)
-            else goToMonth(YearMonth.now(), selectionChanged = prevDate != selectedDate)
+            selectedDate = LocalDate.now(wallClock)
+            if (YearMonth.now(wallClock) == displayedMonth) refreshHomeSelection(prevDate)
+            else goToMonth(YearMonth.now(wallClock), selectionChanged = prevDate != selectedDate)
         }
         todayBtn.contentDescription = "今日へ戻る"
         header.addView(todayBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(0, 0, dp(8), 0) })
@@ -961,6 +1023,16 @@ class MainActivity : Activity() {
         settingsBtn.contentDescription = "設定"
         header.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         column.addView(header)
+        // Only while the calendar is still empty: one sentence for the
+        // gesture that has no button. It sits above the weekday row so
+        // the month itself stays one piece. Once an event exists, the
+        // year mark is enough.
+        if (core.all().isEmpty()) {
+            column.addView(text(
+                "別の月は「${displayedMonth.monthValue}月」を押すか、上下に指を滑らせます",
+                12f, grayText
+            ).apply { setPadding(dp(20), dp(2), dp(16), dp(2)) })
+        }
 
         // Month grid sits directly on the ground (no card, no cell fills).
         val gridArea = LinearLayout(this).apply {
@@ -1079,28 +1151,41 @@ class MainActivity : Activity() {
         // resting visuals must stay exactly as built. When even the
         // minimum sheet does not fit (landscape), the grid gives up
         // height first so the sheet is never pushed off screen.
-        var homeLaidOut = false
         column.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (!homeLaidOut) { homeLaidOut = true; return@addOnLayoutChangeListener }
+            if (column.height <= 0 || clip.height <= 0) return@addOnLayoutChangeListener
             val sheetLp = timelineScroll.layoutParams as? LinearLayout.LayoutParams
                 ?: return@addOnLayoutChangeListener
-            val others = column.height - clip.height - sheetLp.height
-            var sheetTarget = column.height - others - clip.height
-            if (sheetTarget < dp(140)) {
-                val deficit = dp(140) - sheetTarget
-                val gridLp = clip.layoutParams as? LinearLayout.LayoutParams
-                if (gridLp != null && gridLp.height - deficit >= dp(180)) {
-                    gridLp.height -= deficit
-                    clip.layoutParams = gridLp
-                    sheetTarget = dp(140)
-                } else {
-                    sheetTarget = maxOf(sheetTarget, dp(80))
+            val gridLp = clip.layoutParams as? LinearLayout.LayoutParams
+                ?: return@addOnLayoutChangeListener
+            // Chrome is everything that is not the month grid and not the
+            // day sheet. Measured, so a larger font and the empty-month
+            // hint are included.
+            var chrome = 0
+            for (i in 0 until column.childCount) {
+                val child = column.getChildAt(i)
+                chrome += when (child) {
+                    gridArea -> gridArea.height - clip.height
+                    timelineScroll -> 0
+                    else -> child.height
                 }
             }
-            if (sheetLp.height != sheetTarget) {
-                sheetLp.height = sheetTarget
-                timelineScroll.layoutParams = sheetLp
-            }
+            if (chrome <= 0) return@addOnLayoutChangeListener
+            val minSheet = dp(176)
+            val maxGrid = dp(384)
+            val minGrid = dp(200)
+            val total = chrome + clip.height + timelineScroll.height
+            if (total <= column.height + 2 && timelineScroll.height >= minSheet) return@addOnLayoutChangeListener
+            var gridH = maxGrid.coerceAtMost(column.height - chrome - minSheet)
+            if (gridH < minGrid) gridH = minGrid.coerceAtMost(column.height - chrome - dp(120))
+            var sheetH = column.height - chrome - gridH
+            if (sheetH < dp(120)) sheetH = dp(120)
+            if (kotlin.math.abs(gridLp.height - gridH) <= 2 &&
+                kotlin.math.abs(sheetLp.height - sheetH) <= 2
+            ) return@addOnLayoutChangeListener
+            gridLp.height = gridH
+            sheetLp.height = sheetH
+            clip.layoutParams = gridLp
+            timelineScroll.layoutParams = sheetLp
         }
         // Month settle with an unchanged selection restores the
         // sheet's scroll position (TRANS-11); a changed selection
@@ -1164,11 +1249,14 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The year next to the big month name. The mark says it can be tapped. */
+    private fun yearChoiceLabel(year: Int): String = "$year ▾"
+
     private fun timelineTitleText(): String {
         val d = selectedDate
         val dow = listOf("月", "火", "水", "木", "金", "土", "日")[d.dayOfWeek.value - 1]
-        val todayMark = if (d == LocalDate.now()) "（今日）" else ""
-        val yearPart = if (d.year != LocalDate.now().year) "${d.year}年" else ""
+        val todayMark = if (d == LocalDate.now(wallClock)) "（今日）" else ""
+        val yearPart = if (d.year != LocalDate.now(wallClock).year) "${d.year}年" else ""
         val holiday = holidayName(d)?.let { "・$it" } ?: ""
         return "$yearPart${d.monthValue}月${d.dayOfMonth}日（$dow）$todayMark$holiday"
     }
@@ -1182,7 +1270,7 @@ class MainActivity : Activity() {
         // Sunday-first by default; Monday-first when the setting says so.
         val offset = if (weekStartMonday) first.dayOfWeek.value - 1 else first.dayOfWeek.value % 7
         val startDate = first.minusDays(offset.toLong())
-        val today = LocalDate.now()
+        val today = LocalDate.now(wallClock)
         // Events for every visible cell, spill-over days included (BASIC-11),
         // multi-day events spread over each covered day.
         val byDay = mutableMapOf<LocalDate, MutableList<CalEvent>>()
@@ -1465,7 +1553,7 @@ class MainActivity : Activity() {
     private fun updateCellMark(page: FrameLayout, date: LocalDate, selected: Boolean) {
         val cell = page.findViewWithTag<View>("cell_$date") as? LinearLayout ?: return
         val dateView = cell.getChildAt(0) as? TextView ?: return
-        val isToday = date == LocalDate.now()
+        val isToday = date == LocalDate.now(wallClock)
         // buildGrid shows the underline only for a selected non-today
         // cell, and bolds the numeral for today or the selection.
         val marked = selected && !isToday
@@ -1614,7 +1702,7 @@ class MainActivity : Activity() {
         pagerPreviewShift = shift
         val m = displayedMonth.minusMonths(shift.toLong())
         homeTitleView?.text = "${m.monthValue}月"
-        homeYearView?.text = "${m.year}"
+        homeYearView?.text = yearChoiceLabel(m.year)
     }
 
     /** A finger touched the pager: a running settle stops where it is
@@ -1868,12 +1956,12 @@ class MainActivity : Activity() {
         }
         endDateBtn.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         endDateBtn.setPadding(dp(12), 0, 0, 0)
-        column.addView(endDateBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(8), 0, 0) })
+        // End date lives with the optional fields, not on the short form.
 
         // BASIC2-23: a new event for today starts at the next full hour;
         // other days keep the 9:00 default.
-        val defaultStart: Int = if (existing == null && initialDate == LocalDate.now()) {
-            val nextHour = LocalTime.now().hour + 1
+        val defaultStart: Int = if (existing == null && initialDate == LocalDate.now(wallClock)) {
+            val nextHour = LocalTime.now(wallClock).hour + 1
             if (nextHour > 23) 23 * 60 else nextHour * 60
         } else 9 * 60
         var start: Int? = when {
@@ -1910,31 +1998,35 @@ class MainActivity : Activity() {
             endBtn.visibility = if (start == null) View.GONE else View.VISIBLE
             if (start != null) endBtn.text = "終了: ${formatMinutes(end ?: (start!! + defaultDuration))} を選ぶ"
         }
+        val timeChips = mutableListOf<Button>()
         chipStarts.forEach { s ->
-            val chip = flatButton(formatMinutes(s), chipBg, dark, 999) {
+            val chip = crowdChip(formatMinutes(s)) {
                 start = s; end = s + defaultDuration; customStart = false
                 timeLabel.text = timeLabelText(start, end); paintChips()
             }
             chipViews.add(chip to s)
-            chips.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), 0) })
+            timeChips.add(chip)
         }
-        val allDayChip = flatButton("終日", chipBg, dark, 999) {
+        addCrowdRow(chips, timeChips)
+        val secondChips = mutableListOf<Button>()
+        val allDayChip = crowdChip("終日") {
             start = null; end = null; customStart = false
             timeLabel.text = timeLabelText(start, end); paintChips()
         }
         chipViews.add(allDayChip to null)
-        chips2.addView(allDayChip, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), 0) })
-        customChip = flatButton("自分で選ぶ", chipBg, dark, 999) {
-            val now = LocalTime.now()
+        secondChips.add(allDayChip)
+        customChip = crowdChip("自分で選ぶ") {
+            val now = LocalTime.now(wallClock)
             TimePickerDialog(this@MainActivity, { _, h, m ->
                 start = h * 60 + m; end = (start!! + defaultDuration).coerceAtMost(23 * 60 + 59)
                 customStart = true
                 timeLabel.text = timeLabelText(start, end); paintChips()
             }, start?.div(60) ?: now.hour, start?.rem(60) ?: 0, true).show()
         }
-        chips2.addView(customChip)
-        column.addView(chips)
-        column.addView(chips2, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, dp(6), 0, 0) })
+        secondChips.add(customChip)
+        addCrowdRow(chips2, secondChips)
+        column.addView(chips, LinearLayout.LayoutParams(-1, -2))
+        column.addView(chips2, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, 0) })
         // End time is changeable too (UX2-07).
         endBtn = flatButton("", chipBg, dark, 999) {
             val base = end ?: ((start ?: 9 * 60) + defaultDuration)
@@ -1955,20 +2047,36 @@ class MainActivity : Activity() {
         column.addView(endBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(8), 0, 0) })
         paintChips()
 
-        // Natural-language quick add (GAP-17): one line reads a
-        // date/time/title into the fields of this form. The row is
-        // built here — once every field it drives exists — and then
-        // inserted under the title, where it belongs visually. The
-        // title input stays the form's first field.
+        // Short form: name, day, time, save. Repeat, reminders, place
+        // and the rest stay behind one control until asked for.
+        val advanced = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "editor_advanced"
+            visibility = View.GONE
+        }
+        lateinit var advancedToggle: Button
+        advancedToggle = plainButton("くわしく（繰り返し・通知・場所）", 15f, dark) {
+            advanced.visibility = View.VISIBLE
+            advancedToggle.visibility = View.GONE
+        }
+        advancedToggle.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        advancedToggle.isSingleLine = false
+        advancedToggle.maxLines = 2
+        column.addView(advancedToggle, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, 0) })
+        advanced.addView(endDateBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(8), 0, 0) })
+        column.addView(advanced, LinearLayout.LayoutParams(-1, -2))
+
+        // Natural-language quick add (GAP-17) sits with the optional
+        // fields. The title input stays the form's first field.
         if (existing == null && detachSeriesId == null) {
             val quickRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val quickInput = fieldInput("クイック追加：例「明日 15時 会議」").apply { textSize = 14f }
+            val quickInput = fieldInput("例: 明日 15時 会議").apply { textSize = 14f }
             quickRow.addView(quickInput, LinearLayout.LayoutParams(0, -2, 1f))
             val quickBtn = flatButton("読み取る", chipBg, dark, 999) {
-                val parsed = QuickParse.parse(quickInput.text.toString(), LocalDate.now())
+                val parsed = QuickParse.parse(quickInput.text.toString(), LocalDate.now(wallClock))
                 if (parsed.hasDate) {
                     date = parsed.date
                     dateBtn.text = "日付: ${date.monthValue}月${date.dayOfMonth}日"
@@ -1990,11 +2098,12 @@ class MainActivity : Activity() {
                 paintChips()
             }
             quickRow.addView(quickBtn, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, 0, 0) })
-            column.addView(quickRow, 3, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, 0) })
+            advanced.addView(quickRow, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, 0) })
         }
 
         var owner = draft?.owner ?: existing?.owner ?: Owner.SELF
-        column.addView(text("誰の予定か", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        advanced.addView(text("誰の予定か", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        advanced.addView(text("色の目印です。「2人」は、ふたりの予定です。", 12f, grayText))
         val ownerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val ownerButtons = mutableListOf<Button>()
         fun paintOwners() {
@@ -2031,7 +2140,7 @@ class MainActivity : Activity() {
             ownerRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(8), 0) })
         }
         paintOwners()
-        column.addView(ownerRow)
+        advanced.addView(ownerRow)
 
         // Calendar (GAP-11) and colour (GAP-04): which named calendar
         // the event belongs to, and an optional colour of its own.
@@ -2040,7 +2149,7 @@ class MainActivity : Activity() {
         var selectedCalendarId: String? = draft?.calendarId ?: existing?.calendarId
             ?: defaultCalendarId?.takeIf { calendarBook.byId(it) != null }
         var selectedColorKey: String? = draft?.colorKey ?: existing?.colorKey
-        column.addView(text("カレンダー", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        advanced.addView(text("カレンダー", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
         val calendarRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val calendarButtons = mutableListOf<Pair<Button, String?>>()
         fun paintCalendars() {
@@ -2089,9 +2198,9 @@ class MainActivity : Activity() {
         val calendarScroll = android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(calendarRow)
         }
-        column.addView(calendarScroll)
+        advanced.addView(calendarScroll)
 
-        column.addView(text("色", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        advanced.addView(text("色", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
         val colorRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2137,7 +2246,7 @@ class MainActivity : Activity() {
         val colorScroll = android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(colorRow)
         }
-        column.addView(colorScroll)
+        advanced.addView(colorScroll)
 
         // Recurrence (BASIC-02; v0.7.0 BASIC2-01/04): frequency chips,
         // an interval stepper, weekday chips for weekly rules, and a
@@ -2153,9 +2262,9 @@ class MainActivity : Activity() {
         }
         var repeatUntil: LocalDate? = existing?.repeatUntil
         var repeatCount: Int = existing?.repeatCount ?: 4
-        val repeatFirstIdx = column.childCount
-        column.addView(text("繰り返し", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
-        val repeatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val repeatFirstIdx = advanced.childCount
+        advanced.addView(text("繰り返し", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        val repeatRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val repeatButtons = mutableListOf<Pair<Button, Repeat>>()
         lateinit var untilBtn: Button
         lateinit var intervalRow: LinearLayout
@@ -2220,20 +2329,22 @@ class MainActivity : Activity() {
             countRow.visibility = if (active && endMode == 2) View.VISIBLE else View.GONE
             countLabel.text = "回数: ${repeatCount}回で終わる"
         }
-        listOf(Repeat.NONE to "なし", Repeat.DAILY to "毎日", Repeat.WEEKLY to "毎週",
-            Repeat.MONTHLY to "毎月", Repeat.YEARLY to "毎年").forEach { (r, label) ->
-            val b = Button(this).apply {
-                text = label
-                isAllCaps = false
-                stateListAnimator = null
-                elevation = 0f
-                addPressFeedback(this)
-                setOnClickListener { repeat = r; paintRepeat() }
-            }
-            repeatButtons.add(b to r)
-            repeatRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), 0) })
+        fun repeatChip(r: Repeat, label: String): Button = crowdChip(label) {
+            repeat = r; paintRepeat()
         }
-        column.addView(repeatRow)
+        val repeatTop = listOf(Repeat.NONE to "なし", Repeat.DAILY to "毎日", Repeat.WEEKLY to "毎週")
+        val repeatBottom = listOf(Repeat.MONTHLY to "毎月", Repeat.YEARLY to "毎年")
+        val repeatRowA = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val repeatRowB = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addCrowdRow(repeatRowA, repeatTop.map { (r, label) ->
+            repeatChip(r, label).also { repeatButtons.add(it to r) }
+        })
+        addCrowdRow(repeatRowB, repeatBottom.map { (r, label) ->
+            repeatChip(r, label).also { repeatButtons.add(it to r) }
+        })
+        repeatRow.addView(repeatRowA, LinearLayout.LayoutParams(-1, -2))
+        repeatRow.addView(repeatRowB, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        advanced.addView(repeatRow, LinearLayout.LayoutParams(-1, -2))
         // Interval stepper (1..12).
         intervalRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2248,7 +2359,7 @@ class MainActivity : Activity() {
         intervalRow.addView(flatButton("＋", chipBg, dark, 999) {
             if (repeatInterval < 12) { repeatInterval++; paintRepeat() }
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        column.addView(intervalRow)
+        advanced.addView(intervalRow)
         // Weekday chips for weekly rules (multi-select, never empty).
         weekdayRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2260,6 +2371,10 @@ class MainActivity : Activity() {
                 isAllCaps = false
                 stateListAnimator = null
                 elevation = 0f
+                minWidth = 0
+                minimumWidth = 0
+                isSingleLine = true
+                setPadding(0, 0, 0, 0)
                 addPressFeedback(this)
                 setOnClickListener {
                     if (d in repeatDays) { if (repeatDays.size > 1) repeatDays.remove(d) }
@@ -2268,9 +2383,9 @@ class MainActivity : Activity() {
                 }
             }
             weekdayButtons.add(b to d)
-            weekdayRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, dp(4), 0) })
+            weekdayRow.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4) })
         }
-        column.addView(weekdayRow)
+        advanced.addView(weekdayRow, LinearLayout.LayoutParams(-1, -2))
         // Monthly ordinal toggle (GAP-19), visible for MONTHLY only.
         ordinalRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2293,26 +2408,17 @@ class MainActivity : Activity() {
             ordinalButtons.add(b to m)
             ordinalRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), 0) })
         }
-        column.addView(ordinalRow)
+        advanced.addView(ordinalRow)
         onFormDateChanged = { paintRepeat() }
         // End condition: never / by date / by count (BASIC2-04).
         endModeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(8), 0, 0)
         }
-        listOf(0 to "終わらない", 1 to "日付で終わる", 2 to "回数で終わる").forEach { (m, label) ->
-            val b = Button(this).apply {
-                text = label
-                isAllCaps = false
-                stateListAnimator = null
-                elevation = 0f
-                addPressFeedback(this)
-                setOnClickListener { endMode = m; paintRepeat() }
-            }
-            endModeButtons.add(b to m)
-            endModeRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), 0) })
-        }
-        column.addView(endModeRow)
+        addCrowdRow(endModeRow, listOf(0 to "終わらない", 1 to "日付で終わる", 2 to "回数で終わる").map { (m, label) ->
+            crowdChip(label) { endMode = m; paintRepeat() }.also { endModeButtons.add(it to m) }
+        })
+        advanced.addView(endModeRow, LinearLayout.LayoutParams(-1, -2))
         untilBtn = flatButton("", chipBg, dark, 999) {
             val base = repeatUntil ?: date.plusMonths(1)
             DatePickerDialog(this@MainActivity, { _, y, m, d ->
@@ -2322,7 +2428,7 @@ class MainActivity : Activity() {
         }
         untilBtn.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         untilBtn.setPadding(dp(12), 0, 0, 0)
-        column.addView(untilBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(8), 0, 0) })
+        advanced.addView(untilBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(8), 0, 0) })
         // Count stepper (1..100).
         countRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2337,7 +2443,7 @@ class MainActivity : Activity() {
         countRow.addView(flatButton("＋", chipBg, dark, 999) {
             if (repeatCount < 100) { repeatCount++; paintRepeat() }
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        column.addView(countRow)
+        advanced.addView(countRow)
         paintRepeat()
 
         // Reminders (BASIC-01; v0.7.0 BASIC2-05): a list, not a single
@@ -2351,9 +2457,9 @@ class MainActivity : Activity() {
         // drops the series repeat settings. Hide the section rather than show
         // controls whose changes would silently disappear.
         if (detachSeriesId != null) {
-            for (i in repeatFirstIdx until column.childCount) column.getChildAt(i).visibility = View.GONE
+            for (i in repeatFirstIdx until advanced.childCount) advanced.getChildAt(i).visibility = View.GONE
         }
-        column.addView(text("通知", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        advanced.addView(text("通知", 13f, grayText, true).apply { setPadding(0, dp(14), 0, dp(6)) })
         val remindList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun paintReminders() {
             remindList.removeAllViews()
@@ -2375,41 +2481,25 @@ class MainActivity : Activity() {
                 remindList.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
             }
         }
-        column.addView(remindList)
-        val remindAddRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(0 to "開始時", 10 to "10分前", 30 to "30分前", 60 to "1時間前",
-            120 to "2時間前", 1440 to "前日", 4320 to "3日前").forEach { (v, label) ->
-            val b = Button(this).apply {
-                text = label
-                isAllCaps = false
-                stateListAnimator = null
-                elevation = 0f
-                background = flat(chipBg, 999)
-                setTextColor(dark)
-                addPressFeedback(this)
-                setOnClickListener {
-                    if (v !in reminders) { reminders.add(v); paintReminders() }
-                }
-            }
-            remindAddRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), 0) })
+        advanced.addView(remindList)
+        fun remindChip(minutes: Int, label: String): Button = crowdChip(label) {
+            if (minutes !in reminders) { reminders.add(minutes); paintReminders() }
         }
-        val customRemindBtn = Button(this).apply {
-            text = "カスタム"
-            isAllCaps = false
-            stateListAnimator = null
-            elevation = 0f
-            background = flat(chipBg, 999)
-            setTextColor(dark)
-            addPressFeedback(this)
-            setOnClickListener { showCustomRemindDialog { v ->
+        val remindTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val remindBottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addCrowdRow(remindTop, listOf(0 to "開始時", 10 to "10分前", 30 to "30分前", 60 to "1時間前").map { (v, label) ->
+            remindChip(v, label)
+        })
+        val customRemindBtn = crowdChip("カスタム") {
+            showCustomRemindDialog { v ->
                 if (v !in reminders) { reminders.add(v); paintReminders() }
-            } }
+            }
         }
-        remindAddRow.addView(customRemindBtn, LinearLayout.LayoutParams(-2, -2))
-        val remindAddScroll = android.widget.HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false; addView(remindAddRow)
-        }
-        column.addView(remindAddScroll, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, 0) })
+        addCrowdRow(remindBottom, listOf(120 to "2時間前", 1440 to "前日", 4320 to "3日前").map { (v, label) ->
+            remindChip(v, label)
+        } + customRemindBtn)
+        advanced.addView(remindTop, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, 0) })
+        advanced.addView(remindBottom, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, 0) })
         paintReminders()
 
         // Location / memo live in the edit form (folded away on first add
@@ -2438,23 +2528,23 @@ class MainActivity : Activity() {
         val draftHasPlace = draft != null &&
             (draft.location.isNotBlank() || draft.memo.isNotBlank() || draft.url.isNotBlank())
         if (existing != null || draftHasPlace) {
-            column.addView(locationField, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(12), 0, 0) })
-            column.addView(memoField, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, 0) })
-            column.addView(urlField, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, 0) })
+            advanced.addView(locationField, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(12), 0, 0) })
+            advanced.addView(memoField, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, 0) })
+            advanced.addView(urlField, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, 0) })
         } else {
             lateinit var moreBtn: Button
             moreBtn = flatButton("場所・メモも入れる", chipBg, dark, 999) {
-                val idx = column.indexOfChild(moreBtn)
-                column.addView(locationField, idx)
-                column.addView(memoField, idx + 1)
-                column.addView(urlField, idx + 2)
+                val idx = advanced.indexOfChild(moreBtn)
+                advanced.addView(locationField, idx)
+                advanced.addView(memoField, idx + 1)
+                advanced.addView(urlField, idx + 2)
                 (locationField.layoutParams as LinearLayout.LayoutParams).setMargins(0, dp(12), 0, 0)
                 (memoField.layoutParams as LinearLayout.LayoutParams).setMargins(0, dp(8), 0, 0)
                 (urlField.layoutParams as LinearLayout.LayoutParams).setMargins(0, dp(8), 0, 0)
                 moreBtn.visibility = View.GONE
             }
             expandMore = { moreBtn.performClick() }
-            column.addView(moreBtn, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(12), 0, 0) })
+            advanced.addView(moreBtn, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(12), 0, 0) })
         }
 
         // Apply a saved template (GAP-12): fills the form's shape —
@@ -2492,7 +2582,17 @@ class MainActivity : Activity() {
                 )
             }
             templateBtn.gravity = Gravity.CENTER
-            column.addView(templateBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(10), 0, 0) })
+            advanced.addView(templateBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(10), 0, 0) })
+        }
+
+        val needsAdvanced = endDate != date || owner != Owner.SELF ||
+            selectedCalendarId != null || selectedColorKey != null ||
+            repeat != Repeat.NONE || reminders.isNotEmpty() ||
+            locationInput.text.isNotBlank() || memoInput.text.isNotBlank() ||
+            urlInput.text.isNotBlank()
+        if (needsAdvanced) {
+            advanced.visibility = View.VISIBLE
+            advancedToggle.visibility = View.GONE
         }
 
         // Save is fixed to the bottom of the screen (UX2-05), always one
@@ -2572,16 +2672,8 @@ class MainActivity : Activity() {
                         calendarId = selectedCalendarId))
                     selectedDate = date; displayedMonth = YearMonth.from(date)
                 }
-                // USE-05: a reminder that can never be shown must not
-                // be saved in silence — say so once, here.
-                if (reminders.isNotEmpty() && !notificationsEnabled()) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "保存しました。ただ通知が許可されていないため、この通知は届きません（設定で確認できます）",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
                 notifyIfSaveFailed()
+                explainNotificationsIfNeeded(reminders.isNotEmpty())
                 refreshWidgets()
                 ReminderScheduler.reschedule(this@MainActivity, core)
                 showHome(ScreenAnim.ENTER)
@@ -2752,7 +2844,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(16), dp(12), dp(16))
         }
-        root.addView(outer, FrameLayout.LayoutParams(-1, -1))
+        val detailScroll = ScrollView(this).apply { addView(outer) }
+        root.addView(detailScroll, FrameLayout.LayoutParams(-1, -1))
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             // Same single shadow spec as the home sheet (YOHAKU-12).
@@ -2766,7 +2859,7 @@ class MainActivity : Activity() {
         if (anim == ScreenAnim.ENTER || anim == ScreenAnim.BACK) focusForScreenReader(detailTitle)
         val timeLabel = if (shown.isAllDay) "終日" else "${formatMinutes(shown.startMinutes!!)}–${formatMinutes(shown.endMinutes ?: (shown.startMinutes + 60))}"
         val dowLabel = listOf("月", "火", "水", "木", "金", "土", "日")[shown.date.dayOfWeek.value - 1]
-        val yearPart = if (shown.date.year != LocalDate.now().year) "${shown.date.year}年" else ""
+        val yearPart = if (shown.date.year != LocalDate.now(wallClock).year) "${shown.date.year}年" else ""
         card.addView(text("$yearPart${shown.date.monthValue}月${shown.date.dayOfMonth}日（$dowLabel） $timeLabel", 17f, dark).apply { setPadding(0, dp(8), 0, 0) })
         if (shown.isMultiDay) {
             val dowEnd = listOf("月", "火", "水", "木", "金", "土", "日")[shown.endDate.dayOfWeek.value - 1]
@@ -3007,10 +3100,20 @@ class MainActivity : Activity() {
         }
         val settingsScroll = ScrollView(this).apply { addView(column) }
         root.addView(settingsScroll, FrameLayout.LayoutParams(-1, -1))
-        val settingsHeading = text("設定・つながる", 24f, dark, true)
-        column.addView(settingsHeading)
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val settingsHeading = text("設定", 24f, dark, true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        titleRow.addView(settingsHeading)
+        val topBack = plainButton("戻る", 15f, grayText) { goBack() }
+        titleRow.addView(topBack)
+        column.addView(titleRow)
         if (anim == ScreenAnim.ENTER || anim == ScreenAnim.BACK) focusForScreenReader(settingsHeading)
-        val exportBtn = flatButton(".ics で書き出す（全予定）", surface, dark, 12) {
+        column.addView(text("ふだん", 17f, dark, true).apply { setPadding(0, dp(16), 0, 0) })
+        val exportBtn = flatButton("予定をファイルに書き出す", surface, dark, 12) {
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "text/calendar"
@@ -3020,8 +3123,7 @@ class MainActivity : Activity() {
         }
         exportBtn.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         exportBtn.setPadding(dp(14), 0, 0, 0)
-        column.addView(exportBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(0, dp(14), 0, 0) })
-        val importBtn = flatButton(".ics を読み込む", surface, dark, 12) {
+        val importBtn = flatButton("予定のファイルを読み込む", surface, dark, 12) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
@@ -3030,8 +3132,7 @@ class MainActivity : Activity() {
         }
         importBtn.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         importBtn.setPadding(dp(14), 0, 0, 0)
-        column.addView(importBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(0, dp(8), 0, 0) })
-        // Week start (BASIC-16).
+        // Week start (BASIC-16). The file buttons are added later, under backup.
         val weekBtn = flatButton("週の始まり: ${if (weekStartMonday) "月曜" else "日曜"}", surface, dark, 12) {
             weekStartMonday = !weekStartMonday
             showSettings()
@@ -3047,12 +3148,12 @@ class MainActivity : Activity() {
             column.addView(b, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(0, dp(8), 0, 0) })
         }
         // Default reminder for new events (BASIC2-09).
-        settingsRow("既定の通知: ${defaultRemind?.let { remindLabelOf(it) } ?: "なし"}") {
+        settingsRow("新しい予定の通知: ${defaultRemind?.let { remindLabelOf(it) } ?: "なし"}") {
             val options = listOf(null to "なし", 0 to "開始時", 10 to "10分前", 30 to "30分前",
                 60 to "1時間前", 1440 to "前日")
             showStyledDialog(
                 android.app.AlertDialog.Builder(this@MainActivity)
-                    .setTitle("既定の通知")
+                    .setTitle("新しい予定の通知")
                     .setItems(options.map { it.second }.toTypedArray()) { _, which ->
                         defaultRemind = options[which].first
                         showSettings()
@@ -3064,9 +3165,9 @@ class MainActivity : Activity() {
         // state and the way to fix it live here, next to the exact-
         // alarm grant below.
         if (notificationsEnabled()) {
-            column.addView(text("通知: 許可済み", 13f, grayText).apply { setPadding(dp(2), dp(10), 0, 0) })
+            column.addView(text("通知: オン", 13f, grayText).apply { setPadding(dp(2), dp(10), 0, 0) })
         } else {
-            settingsRow("通知: 許可されていません（アプリ設定を開く）") {
+            settingsRow("通知: オフ（タップすると許可の画面）") {
                 try {
                     val intent = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
@@ -3079,9 +3180,9 @@ class MainActivity : Activity() {
         // Exact alarms (BASIC2-06): without the grant, reminders use the
         // inexact path; offer the system settings route here.
         if (ReminderScheduler.canScheduleExact(this)) {
-            column.addView(text("正確な時刻の通知: 許可済み", 13f, grayText).apply { setPadding(dp(2), dp(2), 0, 0) })
+            column.addView(text("通知を時刻どおりに出す: オン", 13f, grayText).apply { setPadding(dp(2), dp(2), 0, 0) })
         } else {
-            settingsRow("正確な時刻の通知: 許可する（設定を開く）") {
+            settingsRow("通知を時刻どおりに出す: 許可する") {
                 try {
                     val intent = Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
                         .setData(Uri.parse("package:$packageName"))
@@ -3092,7 +3193,7 @@ class MainActivity : Activity() {
             }
         }
         // Week numbers (BASIC2-20).
-        settingsRow("週番号: ${if (showWeekNumbers) "表示する" else "表示しない"}") {
+        settingsRow("週の番号: ${if (showWeekNumbers) "表示する" else "表示しない"}") {
             showWeekNumbers = !showWeekNumbers
             showSettings()
         }
@@ -3103,11 +3204,11 @@ class MainActivity : Activity() {
             showSettings()
         }
         // Default length of a new timed event (GAP-15).
-        settingsRow("予定の長さ（新規の既定）: ${defaultDuration}分") {
+        settingsRow("新しい予定の長さ: ${defaultDuration}分") {
             val options = listOf(30, 45, 60, 90, 120)
             showStyledDialog(
                 android.app.AlertDialog.Builder(this@MainActivity)
-                    .setTitle("予定の長さ（新規の既定）")
+                    .setTitle("新しい予定の長さ")
                     .setItems(options.map { "${it}分" }.toTypedArray()) { _, which ->
                         defaultDuration = options[which]
                         showSettings()
@@ -3179,7 +3280,12 @@ class MainActivity : Activity() {
         // Full backup / restore (GAP-08): one JSON file carries
         // events, trash, calendars, templates and settings. The
         // secret iCal URL is NOT part of it (see BackupCodec).
-        column.addView(text("バックアップ", 17f, dark, true).apply { setPadding(0, dp(20), 0, 0) })
+        column.addView(text("ファイルとバックアップ", 17f, dark, true).apply { setPadding(0, dp(20), 0, 0) })
+        column.addView(text(
+            "ほかのカレンダーアプリとやりとりするファイルです。",
+            13f, grayText).apply { setPadding(0, dp(4), 0, 0) })
+        column.addView(exportBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(0, dp(8), 0, 0) })
+        column.addView(importBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(0, dp(8), 0, 0) })
         settingsRow("バックアップを書き出す") {
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -3222,22 +3328,22 @@ class MainActivity : Activity() {
         // USE-09: the check reads the stored events directly — it used
         // to expand ±6 months of occurrences just to answer this.
         val hasDummy = core.all().any { it.origin == DummyData.ORIGIN }
-        column.addView(text("見た目の確認", 17f, dark, true).apply { setPadding(0, dp(20), 0, 0) })
+        column.addView(text("サンプル", 17f, dark, true).apply { setPadding(0, dp(20), 0, 0) })
         val dummyBtn = if (hasDummy) {
-            flatButton("ダミーデータを消す", surface, danger, 12) {
+            flatButton("サンプルの予定を消す", surface, danger, 12) {
                 core.removeOrigin(DummyData.ORIGIN)
                 notifyIfSaveFailed()
                 refreshWidgets(); ReminderScheduler.reschedule(this@MainActivity, core)
-                Toast.makeText(this@MainActivity, "ダミーデータを消しました", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "サンプルの予定を消しました", Toast.LENGTH_SHORT).show()
                 showHome(ScreenAnim.ENTER)
             }
         } else {
-            flatButton("ダミーデータを入れる", dark, onAccent, 999) {
+            flatButton("サンプルの予定を入れて見る", surface, dark, 12) {
                 // One batched write for the whole set (USE-02).
-                core.upsertAll(DummyData.events(LocalDate.now()))
+                core.upsertAll(DummyData.events(LocalDate.now(wallClock)))
                 notifyIfSaveFailed()
                 refreshWidgets()
-                Toast.makeText(this@MainActivity, "ダミーデータを入れました", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "サンプルの予定を入れました", Toast.LENGTH_SHORT).show()
                 showHome(ScreenAnim.ENTER)
             }
         }
@@ -3245,14 +3351,14 @@ class MainActivity : Activity() {
         dummyBtn.setPadding(dp(14), 0, 0, 0)
         column.addView(dummyBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(0, dp(8), 0, 0) })
         column.addView(text(
-            "予定が入った状態の見た目を確認するための仮データです。本物の予定には触れません。ダミーは見る専用で、通知も鳴りません。",
+            "見た目を確認するための仮の予定です。本物の予定は消えません。通知も鳴りません。",
             13f, grayText).apply { setPadding(0, dp(6), 0, 0) })
 
         // Google Calendar via its secret iCal address (phase 1 of the
         // integration): paste the URL once, the app keeps importing it.
-        column.addView(text("Googleカレンダーとつなぐ", 17f, dark, true).apply { setPadding(0, dp(20), 0, 0) })
+        column.addView(text("Googleの予定を表示する", 17f, dark, true).apply { setPadding(0, dp(20), 0, 0) })
         column.addView(text(
-            "パソコンの Googleカレンダー → 設定 → （左のカレンダー名）→「カレンダーの統合」→「iCal形式の非公開アドレス」をコピーして、ここに貼ってね。取り込んだ予定は見る専用（編集は Google 側で）。アプリ起動時に自動で更新もするよ。",
+            "Googleカレンダーの予定を、ここで見るだけ取り込めます。直すのはGoogle側です。パソコンのGoogleカレンダーで、左のカレンダー名を開き、「カレンダーの統合」にある「iCal形式の非公開アドレス」をコピーして、下に貼ってください。",
             13f, grayText).apply { setPadding(0, dp(6), 0, 0) })
         val urlInput = EditText(this).apply {
             hint = "https://calendar.google.com/calendar/ical/…"
@@ -3296,7 +3402,7 @@ class MainActivity : Activity() {
             column.addView(stopBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(0, dp(8), 0, 0) })
         }
         column.addView(text(
-            "双方向の API 同期（このアプリで入れた予定を Google へ送る）は次のフェーズ。Google 側の初期設定が1回だけ要るので、段取りは別途お知らせするね。",
+            "このアプリで作った予定をGoogleへ送ることは、まだできません。",
             13f, grayText).apply { setPadding(0, dp(14), 0, 0) })
         val backBtn = flatButton("戻る", surface, dark, 12) { goBack() }
         column.addView(backBtn, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(12), 0, 0) })
@@ -3347,7 +3453,7 @@ class MainActivity : Activity() {
             val dow = listOf("月", "火", "水", "木", "金", "土", "日")[day.dayOfWeek.value - 1]
             val holiday = holidayName(day)
             val titleParts = StringBuilder("${day.monthValue}月${day.dayOfMonth}日（$dow）")
-            if (day == LocalDate.now()) titleParts.append("・今日")
+            if (day == LocalDate.now(wallClock)) titleParts.append("・今日")
             if (holiday != null) titleParts.append("・$holiday")
             val headingColor = if (day.dayOfWeek.value == 7 || holiday != null) sundayText else grayText
             list.addView(text(titleParts.toString(), 13f, headingColor).apply {
@@ -3426,7 +3532,7 @@ class MainActivity : Activity() {
             val dow = listOf("月", "火", "水", "木", "金", "土", "日")[day.dayOfWeek.value - 1]
             val holiday = holidayName(day)
             val titleParts = StringBuilder("${day.monthValue}月${day.dayOfMonth}日（$dow）")
-            if (day == LocalDate.now()) titleParts.append("・今日")
+            if (day == LocalDate.now(wallClock)) titleParts.append("・今日")
             if (holiday != null) titleParts.append("・$holiday")
             val headingColor = if (day.dayOfWeek.value == 7 || holiday != null) sundayText else grayText
             list.addView(text(titleParts.toString(), 13f, headingColor).apply {
@@ -3497,7 +3603,7 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this).apply { addView(body) }
         column.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val today = LocalDate.now()
+        val today = LocalDate.now(wallClock)
         val yearEvents = core.eventsBetween(LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31))
             .filter { eventVisible(it) }
         val busyDays = mutableSetOf<LocalDate>()
@@ -3696,23 +3802,14 @@ class MainActivity : Activity() {
                 b.setTextColor(if (selected) onAccent else dark)
             }
         }
-        listOf<Pair<String, Set<Owner>?>>(
+        addCrowdRow(ownerFilterRow, listOf<Pair<String, Set<Owner>?>>(
             "すべて" to null,
             "自分" to setOf(Owner.SELF),
             "2人" to setOf(Owner.COUPLE),
             "その他" to setOf(Owner.OTHER)
-        ).forEach { (label, v) ->
-            val b = Button(this).apply {
-                text = label
-                isAllCaps = false
-                stateListAnimator = null
-                elevation = 0f
-                addPressFeedback(this)
-                setOnClickListener { ownerFilter = v; paintOwnerFilter() }
-            }
-            ownerFilterButtons.add(b to v)
-            ownerFilterRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), 0) })
-        }
+        ).map { (label, v) ->
+            crowdChip(label) { ownerFilter = v; paintOwnerFilter() }.also { ownerFilterButtons.add(it to v) }
+        })
         paintOwnerFilter()
         column.addView(ownerFilterRow, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, 0) })
         val periodRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -3724,18 +3821,9 @@ class MainActivity : Activity() {
                 b.setTextColor(if (selected) onAccent else dark)
             }
         }
-        listOf(0 to "前後6か月", 1 to "今後だけ", 2 to "過去だけ").forEach { (v, label) ->
-            val b = Button(this).apply {
-                text = label
-                isAllCaps = false
-                stateListAnimator = null
-                elevation = 0f
-                addPressFeedback(this)
-                setOnClickListener { periodMode = v; paintPeriod() }
-            }
-            periodButtons.add(b to v)
-            periodRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), 0) })
-        }
+        addCrowdRow(periodRow, listOf(0 to "前後6か月", 1 to "今後だけ", 2 to "過去だけ").map { (v, label) ->
+            crowdChip(label) { periodMode = v; paintPeriod() }.also { periodButtons.add(it to v) }
+        })
         paintPeriod()
         column.addView(periodRow, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, 0) })
         val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -3744,12 +3832,17 @@ class MainActivity : Activity() {
         fun runSearch() {
             resultsBox.removeAllViews()
             val q = input.text.toString()
-            if (q.isBlank()) return
+            if (q.isBlank()) {
+                resultsBox.addView(text("探す言葉を入れてください", 14f, grayText).apply {
+                    setPadding(0, dp(8), 0, 0)
+                })
+                return
+            }
             // Occurrence-level search (BASIC2-18): a recurring event is
             // found by its occurrences inside the window, and tapping
             // a result opens the detail on that occurrence's date.
             // The window and the owner set are the GAP-16 filters.
-            val today = LocalDate.now()
+            val today = LocalDate.now(wallClock)
             val (from, to) = when (periodMode) {
                 1 -> today to today.plusMonths(12)
                 2 -> today.minusMonths(12) to today
@@ -4070,6 +4163,12 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** The clock the screens read. Production leaves this on the
+         * real clock. Screenshot tests pin a day so a picture taken
+         * on the 15th still matches on the 16th, and so a new event
+         * does not jump to the next hour while the suite runs. */
+        internal var wallClock: Clock = Clock.systemDefaultZone()
+
         /** Font size (dp) of the owner dot drawn as a "●" span inside
          * cell event names (v0.11.0); its advance is measured with the
          * same value in buildGrid. */

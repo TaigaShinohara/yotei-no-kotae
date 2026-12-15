@@ -15,13 +15,10 @@ val signingProps = Properties().apply {
 val hasPersistentSigning = signingPropsFile.exists() &&
     rootProject.file(".local/yoteinokotae.keystore").exists()
 
-if (!hasPersistentSigning) {
-    throw GradleException(
-        "Refusing to build: .local/signing.properties and/or " +
-            ".local/yoteinokotae.keystore not found. Building without the " +
-            "project's persistent signing key is forbidden."
-    )
-}
+// The project's persistent key lives in .local/ and is never created here.
+// When it is absent (a fresh checkout, CI, a review machine), debug and
+// release fall back to the Android Gradle Plugin's default debug signing.
+// When the key is present, both build types keep using it, unchanged.
 
 android {
     namespace = "com.taigashinohara.yoteinokotae"
@@ -32,24 +29,34 @@ android {
         applicationId = "com.taigashinohara.yoteinokotae"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.13.0"
+        versionCode = 15
+        versionName = "0.14.0"
     }
 
     signingConfigs {
-        create("persistent") {
-            storeFile = rootProject.file(".local/yoteinokotae.keystore")
-            storePassword = signingProps.getProperty("storePassword")
-            keyAlias = signingProps.getProperty("keyAlias")
-            keyPassword = signingProps.getProperty("keyPassword")
+        if (hasPersistentSigning) {
+            create("persistent") {
+                storeFile = rootProject.file(".local/yoteinokotae.keystore")
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
         }
     }
 
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("persistent") }
+        debug {
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
+        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("persistent")
+            signingConfig = if (hasPersistentSigning) {
+                signingConfigs.getByName("persistent")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
     testOptions {

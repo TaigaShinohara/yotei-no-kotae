@@ -5,8 +5,10 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import java.io.File
 import java.io.FileOutputStream
 import org.junit.Test
@@ -16,7 +18,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.Clock
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 /**
  * Screenshot tests for the main screens (Robolectric + Roborazzi) — the
@@ -27,6 +32,22 @@ import java.time.LocalDate
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
 class MainActivityScreenshotTest {
+
+    private val picturedDay: LocalDate = LocalDate.of(2026, 12, 15)
+
+    /** Goldens show 2026-12-15, 14:00. A new event that day starts at
+     *  15:00, so the editor picture does not follow the clock. */
+    @Before fun pinTheDayThePicturesWereTaken() {
+        val zone = ZoneId.systemDefault()
+        MainActivity.wallClock = Clock.fixed(
+            LocalDateTime.of(2026, 12, 15, 14, 0).atZone(zone).toInstant(),
+            zone
+        )
+    }
+
+    @After fun restoreTheClock() {
+        MainActivity.wallClock = Clock.systemDefaultZone()
+    }
 
     /**
      * Golden capture/compare (same approach as tenki-no-kotae's
@@ -45,8 +66,10 @@ class MainActivityScreenshotTest {
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         val golden = File("src/test/roborazzi/$name.png")
-        if (!golden.exists() || System.getProperty("yotei.record.golden") == "true") {
-            golden.parentFile.mkdirs()
+        if (!golden.exists() || System.getProperty("yotei.record.golden") == "true" ||
+            System.getenv("YOTEI_RECORD_GOLDEN") == "1"
+        ) {
+            golden.parentFile?.mkdirs()
             FileOutputStream(golden).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             return
         }
@@ -74,7 +97,7 @@ class MainActivityScreenshotTest {
 
     @Test fun monthHome() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        val today = LocalDate.now()
+        val today = picturedDay
         activity.core.create("クリニック", today, 12 * 60, 13 * 60, Owner.SELF)
         activity.core.create("れい送り", today, 8 * 60, 8 * 60 + 20, Owner.COUPLE)
         activity.core.create("乗馬", today.plusDays(3), 10 * 60, 11 * 60, Owner.SELF)
@@ -85,9 +108,30 @@ class MainActivityScreenshotTest {
         capture(activity.window.decorView, "monthHome")
     }
 
+    @Test fun emptyHome() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        shadowOf(Looper.getMainLooper()).idle()
+        capture(activity.window.decorView, "emptyHome")
+    }
+
+    @Test fun editorSimple() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        activity.showEditor(null, picturedDay)
+        shadowOf(Looper.getMainLooper()).idle()
+        capture(activity.window.decorView, "editorSimple")
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-night-xhdpi")
+    fun darkHome() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        shadowOf(Looper.getMainLooper()).idle()
+        capture(activity.window.decorView, "darkHome")
+    }
+
     @Test fun detail() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        val e = activity.core.create("クリニック", LocalDate.now(), 12 * 60, 13 * 60,
+        val e = activity.core.create("クリニック", picturedDay, 12 * 60, 13 * 60,
             Owner.SELF, location = "大阪の病院", memo = "保険証を持つ")
         activity.showDetail(e.id)
         shadowOf(Looper.getMainLooper()).idle()
