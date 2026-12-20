@@ -17,7 +17,9 @@ import java.time.LocalTime
  */
 class YoteiWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        for (id in ids) manager.updateAppWidget(id, buildViews(context))
+        if (ids.isEmpty()) return
+        val views = buildViews(context)
+        for (id in ids) manager.updateAppWidget(id, views)
     }
 
     companion object {
@@ -56,7 +58,7 @@ class YoteiWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_next_dot, "●")
                 // The dot carries the resolved colour (GAP-04/11):
                 // the event's own, its calendar's, or the owner's.
-                val resolved = EventPalette.resolveKey(next, calendarBook.all())
+                val resolved = EventPalette.resolveKey(next, calendarBook)
                     ?.let { EventPalette.argb(it, night) }
                 views.setTextColor(R.id.widget_next_dot, resolved ?: when (next.owner) {
                     Owner.SELF -> tok.DotSelf

@@ -196,10 +196,20 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         core = CalendarCore(JsonEventStore(File(filesDir, "events.json")))
         core.load()
-        maybeAutoBackup()
         lastNightMask = resources.configuration.uiMode and
             android.content.res.Configuration.UI_MODE_NIGHT_MASK
-        ReminderScheduler.reschedule(this, core)
+        // Defer non-blocking startup work (auto-backup & reminder alarm IPC)
+        // until after the first frame is posted so cold start stays snappy.
+        val initialEvents = core.all()
+        handler.post {
+            if (!isDestroyed) {
+                maybeAutoBackup()
+                val appCtx = applicationContext ?: this
+                kotlin.concurrent.thread(isDaemon = true) {
+                    ReminderScheduler.rescheduleEvents(appCtx, initialEvents)
+                }
+            }
+        }
         // Notifications are asked only when a reminder is actually saved
         // (see explainNotificationsIfNeeded). Asking at launch, before
         // any event exists, is the first thing a new person sees.
@@ -254,11 +264,24 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Daily automatic backup (USE-01): best-effort, on launch. */
+    /** Daily automatic backup (USE-01): best-effort, off the UI thread. */
     private fun maybeAutoBackup() {
-        try {
-            AutoBackup.maybeDaily(AutoBackup.dir(filesDir), System.currentTimeMillis()) { collectBackup() }
-        } catch (e: Exception) { /* a failed auto-backup never blocks startup */ }
+        val dir = AutoBackup.dir(filesDir)
+        val now = System.currentTimeMillis()
+        kotlin.concurrent.thread(isDaemon = true) {
+            try {
+                val newest = AutoBackup.generations(dir).firstOrNull()?.first
+                if (newest != null && now - newest < AutoBackup.INTERVAL_MILLIS) return@thread
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    val snapshot = try { collectBackup() } catch (e: Exception) { return@runOnUiThread }
+                    kotlin.concurrent.thread(isDaemon = true) {
+                        try { AutoBackup.maybeDaily(dir, now) { snapshot } }
+                        catch (e: Exception) { /* best-effort */ }
+                    }
+                }
+            } catch (e: Exception) { /* a failed auto-backup never blocks startup */ }
+        }
     }
 
     /**
@@ -401,7 +424,7 @@ class MainActivity : Activity() {
      * colour. Colour is only ever spent on dots and thin bars.
      */
     private fun eventColor(e: CalEvent): Int {
-        val key = EventPalette.resolveKey(e, calendarBook.all())
+        val key = EventPalette.resolveKey(e, calendarBook)
         if (key != null) EventPalette.argb(key, night)?.let { return it }
         return when (e.owner) {
             Owner.SELF -> purple
@@ -419,14 +442,15 @@ class MainActivity : Activity() {
     }
 
     private fun fetchIcal(url: String, silent: Boolean) {
-        kotlin.concurrent.thread {
+        kotlin.concurrent.thread(isDaemon = true) {
+            var conn: java.net.HttpURLConnection? = null
             try {
-                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 15000
                 conn.readTimeout = 20000
                 conn.instanceFollowRedirects = true
                 val status = conn.responseCode
-                val text = conn.inputStream.bufferedReader().readText()
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
                 val imported = IcsCodec.import(text, origin = ORIGIN_ICAL)
                 // BASIC2-22: an empty/broken 200 response must not wipe
                 // the imported events we already have.
@@ -437,11 +461,16 @@ class MainActivity : Activity() {
                     }
                     return@thread
                 }
-                val count = core.replaceOrigin(ORIGIN_ICAL, imported)
-                icalLastFetch = System.currentTimeMillis()
                 runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    val count = core.replaceOrigin(ORIGIN_ICAL, imported)
+                    icalLastFetch = System.currentTimeMillis()
                     refreshWidgets()
-                    ReminderScheduler.reschedule(this@MainActivity, core)
+                    val snapshot = core.all()
+                    val appCtx = applicationContext ?: this@MainActivity
+                    kotlin.concurrent.thread(isDaemon = true) {
+                        ReminderScheduler.rescheduleEvents(appCtx, snapshot)
+                    }
                     if (!silent) {
                         Toast.makeText(this@MainActivity, "${count}件 取り込みました", Toast.LENGTH_SHORT).show()
                         showSettings()
@@ -457,6 +486,8 @@ class MainActivity : Activity() {
                 if (!silent) runOnUiThread {
                     Toast.makeText(this@MainActivity, "取り込みに失敗しました（URLを確認してください）", Toast.LENGTH_LONG).show()
                 }
+            } finally {
+                conn?.disconnect()
             }
         }
     }
@@ -1060,10 +1091,16 @@ class MainActivity : Activity() {
         val clip = MonthPagerClip()
         val track = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val pages = mutableListOf<FrameLayout>()
+        // Expand all 3 visible pager months in a single core pass.
+        val firstMonth = displayedMonth.minusMonths(1)
+        val lastMonth = displayedMonth.plusMonths(1)
+        val rangeStart = gridStartDate(firstMonth)
+        val rangeEnd = gridStartDate(lastMonth).plusDays(41)
+        val sharedByDay = buildDayEventMap(rangeStart, rangeEnd)
         for (i in -1..1) {
             val page = FrameLayout(this)
             page.addView(
-                buildGrid(displayedMonth.plusMonths(i.toLong())),
+                buildGrid(displayedMonth.plusMonths(i.toLong()), sharedByDay),
                 FrameLayout.LayoutParams(-1, -1)
             )
             track.addView(page, LinearLayout.LayoutParams(-1, pageHeight))
@@ -1261,44 +1298,82 @@ class MainActivity : Activity() {
         return "$yearPart${d.monthValue}月${d.dayOfMonth}日（$dow）$todayMark$holiday"
     }
 
-    private fun buildGrid(month: YearMonth): LinearLayout {
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "month_grid" }
-        // H6: cell names scale with the system font size, capped at 1.3x so
-        // the fixed-height grid cells still hold their two lines.
-        val cellDp = 10f * minOf(resources.configuration.fontScale, 1.3f)
+    private fun gridStartDate(month: YearMonth): LocalDate {
         val first = month.atDay(1)
-        // Sunday-first by default; Monday-first when the setting says so.
         val offset = if (weekStartMonday) first.dayOfWeek.value - 1 else first.dayOfWeek.value % 7
-        val startDate = first.minusDays(offset.toLong())
-        val today = LocalDate.now(wallClock)
-        // Events for every visible cell, spill-over days included (BASIC-11),
-        // multi-day events spread over each covered day.
-        val byDay = mutableMapOf<LocalDate, MutableList<CalEvent>>()
-        for (occ in core.eventsBetween(startDate, startDate.plusDays(41)).filter { eventVisible(it) }) {
-            var d = maxOf(occ.date, startDate)
-            val last = minOf(occ.endDate, startDate.plusDays(41))
+        return first.minusDays(offset.toLong())
+    }
+
+    private fun buildDayEventMap(from: LocalDate, to: LocalDate): Map<LocalDate, List<CalEvent>> {
+        val byDay = HashMap<LocalDate, MutableList<CalEvent>>()
+        for (occ in core.eventsBetween(from, to)) {
+            if (!eventVisible(occ)) continue
+            var d = maxOf(occ.date, from)
+            val last = minOf(occ.endDate, to)
             while (!d.isAfter(last)) {
                 byDay.getOrPut(d) { mutableListOf() }.add(occ)
                 d = d.plusDays(1)
             }
         }
+        return byDay
+    }
+
+    private fun buildGrid(
+        month: YearMonth,
+        precomputedByDay: Map<LocalDate, List<CalEvent>>? = null,
+    ): LinearLayout {
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "month_grid" }
+        // H6: cell names scale with the system font size, capped at 1.3x so
+        // the fixed-height grid cells still hold their two lines.
+        val density = resources.displayMetrics.density
+        val cellDp = 10f * minOf(resources.configuration.fontScale, 1.3f)
+        val startDate = gridStartDate(month)
+        val today = LocalDate.now(wallClock)
+        // Events for every visible cell, spill-over days included (BASIC-11),
+        // multi-day events spread over each covered day.
+        val byDay = precomputedByDay ?: buildDayEventMap(startDate, startDate.plusDays(41))
+        // Precompute text measurement paints and cell width once per grid
+        // instead of per cell (42x fewer Paint allocations per month).
+        val namePaint = Paint().apply {
+            textSize = cellDp * density
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val dotPaint = Paint().apply {
+            textSize = CELL_DOT_DP * density
+        }
+        val showWeekNum = showWeekNumbers
+        val cellInnerPx = (resources.displayMetrics.widthPixels - dp(12)) / 7f -
+            (if (showWeekNum) dp(16) / 7f else 0f) - dp(2)
+        val dotAdvancePx = dotPaint.measureText("●") + namePaint.measureText("\u200A")
+        val firstLinePx = cellInnerPx - dotAdvancePx
+        val targetYear = month.year
+        val targetMonth = month.monthValue
+        val dp1 = dp(1)
+        val dp2 = dp(2)
+        val dp3 = dp(3)
+        val dp5 = dp(5)
+        val dp14 = dp(14)
+        val dp16 = dp(16)
+        val dp22 = dp(22)
         var date = startDate
         repeat(6) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             // Week numbers (BASIC2-20, opt-in setting): a small quiet
             // label at the row's left edge, ISO week of the row's first day.
-            if (showWeekNumbers) {
+            if (showWeekNum) {
                 val weekNo = date.get(java.time.temporal.WeekFields.ISO.weekOfWeekBasedYear())
                 row.addView(cellText("$weekNo", 11f, grayText).apply {
                     gravity = Gravity.CENTER
-                }, LinearLayout.LayoutParams(dp(16), -1))
+                }, LinearLayout.LayoutParams(dp16, -1))
             }
             repeat(7) {
                 val cellDate = date
-                val inMonth = YearMonth.from(cellDate) == month
+                val inMonth = cellDate.year == targetYear && cellDate.monthValue == targetMonth
                 val dayEvents = byDay[cellDate].orEmpty()
-                val content = CellLogic.contentFor(dayEvents)
-                val weight = CellLogic.busyWeight(content.total)
+                val sortedNames = CellLogic.sortedForCell(dayEvents)
+                val totalCount = sortedNames.size
+                val contentOverflow = (totalCount - 2).coerceAtLeast(0)
+                val holiday = holidayName(cellDate)
                 val isToday = cellDate == today
                 val isSelected = cellDate == selectedDate && !isToday
                 val isPast = cellDate.isBefore(today)
@@ -1309,21 +1384,20 @@ class MainActivity : Activity() {
                     // v0.11.0: the cell's own padding is squeezed so
                     // the event names get the width (device feedback:
                     // too few characters of each name were readable).
-                    setPadding(dp(1), dp(2), dp(1), dp(1))
+                    setPadding(dp1, dp2, dp1, dp1)
                     isClickable = true
                     tag = "cell_$cellDate"
                     // No cell fills in the yohaku style: busy-ness reads from
                     // the number of labels, today from a light disc, the
                     // selected day from a pink underline.
-                    val shown = CellLogic.sortedForCell(dayEvents).take(2)
                     contentDescription = buildString {
                         append("${cellDate.monthValue}月${cellDate.dayOfMonth}日")
-                        holidayName(cellDate)?.let { append("、$it") }
+                        holiday?.let { append("、$it") }
                         if (isToday) append("、今日")
-                        if (content.total > 0) {
-                            append("、予定${content.total}件")
-                            shown.forEach { append("、${it.title}") }
-                            if (content.overflow > 0) append("、ほか${content.overflow}件")
+                        if (totalCount > 0) {
+                            append("、予定${totalCount}件")
+                            for (i in 0 until minOf(2, totalCount)) append("、${sortedNames[i].title}")
+                            if (contentOverflow > 0) append("、ほか${contentOverflow}件")
                         }
                     }
                     setOnClickListener {
@@ -1343,7 +1417,7 @@ class MainActivity : Activity() {
                     !inMonth -> grayText
                     // Sunday / holiday numerals use their own token,
                     // separated from the pair dot colour (YOHAKU-04).
-                    cellDate.dayOfWeek.value == 7 || holidayName(cellDate) != null -> sundayText
+                    cellDate.dayOfWeek.value == 7 || holiday != null -> sundayText
                     // Past days read in text-secondary (YOHAKU-03); the
                     // "past" weakness comes from weight, not a paler ink.
                     isPast && !isToday -> grayText
@@ -1355,17 +1429,17 @@ class MainActivity : Activity() {
                         shape = GradientDrawable.OVAL; setColor(dark)
                     }
                 }
-                cell.addView(dateView, LinearLayout.LayoutParams(dp(22), dp(22)))
+                cell.addView(dateView, LinearLayout.LayoutParams(dp22, dp22))
                 if (isSelected) {
                     val underline = View(this).apply {
                         background = flat(dark, 2)
                         tag = "selection_underline"
                     }
-                    cell.addView(underline, LinearLayout.LayoutParams(dp(14), dp(3)).apply { setMargins(dp(5), dp(1), 0, 0) })
+                    cell.addView(underline, LinearLayout.LayoutParams(dp14, dp3).apply { setMargins(dp5, dp1, 0, 0) })
                 }
                 // M6: a holiday's name used to show only through its colour.
-                if (inMonth) holidayName(cellDate)?.let { hn ->
-                    cell.addView(cellText(hn, cellDp, sundayText).apply {
+                if (inMonth && holiday != null) {
+                    cell.addView(cellText(holiday, cellDp, sundayText).apply {
                         maxLines = 1
                         ellipsize = android.text.TextUtils.TruncateAt.END
                         includeFontPadding = false
@@ -1393,31 +1467,13 @@ class MainActivity : Activity() {
                 // and the second event's line run the cell's full width,
                 // which is what lets more characters show at the same
                 // 10dp size under the same two-line rule.
-                val sortedNames = CellLogic.sortedForCell(dayEvents)
-                val namePaint = Paint().apply {
-                    textSize = cellDp * resources.displayMetrics.density
-                    typeface = Typeface.DEFAULT_BOLD
-                }
-                val dotPaint = Paint().apply {
-                    textSize = CELL_DOT_DP * resources.displayMetrics.density
-                }
-                // The width the layout actually gives one name line:
-                // the grid area (screen minus its 6dp insets) split in
-                // 7 columns, less the cell's own horizontal padding and
-                // the week-number column's share when that is shown.
-                val cellInnerPx = (resources.displayMetrics.widthPixels - dp(12)) / 7f -
-                    (if (showWeekNumbers) dp(16) / 7f else 0f) - dp(2)
-                val dotAdvancePx = dotPaint.measureText("●") + namePaint.measureText("\u200A")
-                val firstLinePx = cellInnerPx - dotAdvancePx
-                fun linesOf(title: String): Int =
-                    if (namePaint.measureText(title) <= firstLinePx) 1 else 2
                 val firstEvent = sortedNames.firstOrNull()
                 val shownNames = when {
                     firstEvent == null -> emptyList()
-                    linesOf(firstEvent.title) >= 2 -> listOf(firstEvent)
+                    namePaint.measureText(firstEvent.title) > firstLinePx -> listOf(firstEvent)
                     else -> sortedNames.take(2)
                 }
-                val overflowCount = sortedNames.size - shownNames.size
+                val overflowCount = totalCount - shownNames.size
                 shownNames.forEachIndexed { idx, ev ->
                     val nameView = cellNameText(ev, nameColor, nameBold, cellDp).apply {
                         maxLines = if (idx == 0) 2 else 1
@@ -1437,7 +1493,7 @@ class MainActivity : Activity() {
                         cell.addView(nameView, LinearLayout.LayoutParams(-1, -2))
                     }
                 }
-                row.addView(cell, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(0, dp(1), 0, dp(1)) })
+                row.addView(cell, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(0, dp1, 0, dp1) })
                 date = date.plusDays(1)
             }
             grid.addView(row, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -3604,12 +3660,15 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply { addView(body) }
         column.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val today = LocalDate.now(wallClock)
-        val yearEvents = core.eventsBetween(LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31))
+        val yearStart = LocalDate.of(year, 1, 1)
+        val yearEnd = LocalDate.of(year, 12, 31)
+        val yearEvents = core.eventsBetween(yearStart, yearEnd)
             .filter { eventVisible(it) }
-        val busyDays = mutableSetOf<LocalDate>()
+        val busyDays = HashSet<LocalDate>()
         for (occ in yearEvents) {
-            var d = occ.date
-            while (!d.isAfter(occ.endDate)) { busyDays.add(d); d = d.plusDays(1) }
+            var d = maxOf(occ.date, yearStart)
+            val last = minOf(occ.endDate, yearEnd)
+            while (!d.isAfter(last)) { busyDays.add(d); d = d.plusDays(1) }
         }
         val dowLabels = listOf("月", "火", "水", "木", "金", "土", "日")
         val orderedDows = if (weekStartMonday) (1..7).toList() else listOf(7, 1, 2, 3, 4, 5, 6)

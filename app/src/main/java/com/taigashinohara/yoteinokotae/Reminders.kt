@@ -42,8 +42,17 @@ object ReminderScheduler {
     /** Sets one alarm, exact when permitted, inexact otherwise. */
     fun setAlarm(context: Context, triggerMillis: Long, pi: PendingIntent) {
         val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        setAlarmWith(alarm, canScheduleExact(context), triggerMillis, pi)
+    }
+
+    private fun setAlarmWith(
+        alarm: AlarmManager,
+        exact: Boolean,
+        triggerMillis: Long,
+        pi: PendingIntent,
+    ) {
         try {
-            if (canScheduleExact(context)) {
+            if (exact) {
                 alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
             } else {
                 alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
@@ -63,26 +72,40 @@ object ReminderScheduler {
     }
 
     fun reschedule(context: Context, core: CalendarCore) {
+        rescheduleEvents(context, core.all())
+    }
+
+    /**
+     * Thread-safe reschedule entry point that works from an immutable
+     * snapshot of events so callers can offload alarm IPC off the UI thread.
+     */
+    fun rescheduleEvents(context: Context, events: List<CalEvent>) {
         try {
-            val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val appContext = context.applicationContext ?: context
+            val alarm = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val oldCodes = prefs.getString(KEY_CODES, "")?.split(",")?.mapNotNull { it.toIntOrNull() } ?: emptyList()
             for (code in oldCodes) {
                 val pi = PendingIntent.getBroadcast(
-                    context, code, Intent(context, ReminderReceiver::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
+                    appContext, code, Intent(appContext, ReminderReceiver::class.java),
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                ) ?: continue
                 alarm.cancel(pi)
+                pi.cancel()
             }
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now()
             val nowMillis = System.currentTimeMillis()
             val horizon = today.plusDays(HORIZON_DAYS)
+            val from = today.minusDays(1)
             val triggers = mutableListOf<Triple<Int, Long, Intent>>()
-            // Device-zone occurrences from the core (BASIC2-07).
-            val occurrences = core.eventsBetween(today.minusDays(1), horizon)
+            // Expand only events that actually carry reminders.
+            val withReminders = events.filter { it.reminders.isNotEmpty() }
+            val occurrences = if (withReminders.isEmpty()) emptyList() else {
+                val tmpCore = CalendarCore(InMemoryEventStore(withReminders))
+                tmpCore.eventsBetween(from, horizon)
+            }
             for (occ in occurrences) {
-                if (occ.reminders.isEmpty()) continue
                 val startTime = if (occ.isAllDay) LocalTime.of(9, 0)
                     else LocalTime.of((occ.startMinutes ?: 0) / 60, (occ.startMinutes ?: 0) % 60)
                 val startMillis = occ.date.atTime(startTime).atZone(zone).toInstant().toEpochMilli()
@@ -90,7 +113,7 @@ object ReminderScheduler {
                     val trigger = startMillis - before.toLong() * 60_000L
                     if (trigger <= nowMillis) continue
                     val code = (occ.id + "@" + occ.date + "#" + before).hashCode()
-                    val intent = Intent(context, ReminderReceiver::class.java).apply {
+                    val intent = Intent(appContext, ReminderReceiver::class.java).apply {
                         putExtra(ReminderReceiver.EXTRA_TITLE, occ.title)
                         putExtra(ReminderReceiver.EXTRA_LABEL, labelFor(occ))
                         putExtra(ReminderReceiver.EXTRA_EPOCH_DAY, occ.date.toEpochDay())
@@ -102,13 +125,14 @@ object ReminderScheduler {
             // Soonest first: when the cap bites, the nearest future is
             // what stays scheduled (audit BASIC2-06).
             val chosen = triggers.sortedBy { it.second }.take(MAX_SCHEDULED)
-            val codes = mutableListOf<Int>()
+            val exact = canScheduleExact(appContext)
+            val codes = ArrayList<Int>(chosen.size)
             for ((code, trigger, intent) in chosen) {
                 val pi = PendingIntent.getBroadcast(
-                    context, code, intent,
+                    appContext, code, intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
-                setAlarm(context, trigger, pi)
+                setAlarmWith(alarm, exact, trigger, pi)
                 codes.add(code)
             }
             prefs.edit().putString(KEY_CODES, codes.joinToString(",")).apply()
@@ -133,10 +157,8 @@ class ReminderReceiver : BroadcastReceiver() {
         val epochDay = intent.getLongExtra(EXTRA_EPOCH_DAY, LocalDate.now().toEpochDay())
         val offset = intent.getIntExtra(EXTRA_OFFSET, -1)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "予定のリマインダー", NotificationManager.IMPORTANCE_HIGH)
-            manager.createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(CHANNEL_ID, "予定のリマインダー", NotificationManager.IMPORTANCE_HIGH)
+        manager.createNotificationChannel(channel)
         val open = Intent(context, MainActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_FOCUS_DATE, epochDay)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -145,12 +167,7 @@ class ReminderReceiver : BroadcastReceiver() {
             context, notificationId(title, epochDay, offset), open,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            android.app.Notification.Builder(context, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            android.app.Notification.Builder(context)
-        }
+        val builder = android.app.Notification.Builder(context, CHANNEL_ID)
         // Snooze (BASIC2-13): one tap re-notifies in 10 minutes.
         val snoozeIntent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_SNOOZE
@@ -220,7 +237,11 @@ class ReminderReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            ReminderScheduler.reschedule(context)
+            val pending = goAsync()
+            kotlin.concurrent.thread {
+                try { ReminderScheduler.reschedule(context) } catch (e: Exception) { /* best-effort */ }
+                finally { pending.finish() }
+            }
         }
     }
 }

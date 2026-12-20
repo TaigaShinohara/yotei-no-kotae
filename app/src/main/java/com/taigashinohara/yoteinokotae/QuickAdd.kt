@@ -31,6 +31,12 @@ data class QuickParsed(
 object QuickParse {
 
     private val dowKanji = listOf("月", "火", "水", "木", "金", "土", "日")
+    private val mdKanjiRe = Regex("""(\d{1,2})月(\d{1,2})日""")
+    private val mdSlashRe = Regex("""(\d{1,2})/(\d{1,2})""")
+    private val dowRe = Regex("""(来週)?\s*([月火水木金土日])曜(日)?""")
+    private val timeRe = Regex("""(午前|午後)?\s*(\d{1,2})(?:時半|時(\d{1,2})分?|時|:(\d{2}))?""")
+    private val durRe = Regex("""(\d{1,3})\s*時間\s*(半)?|(\d{1,3})\s*分""")
+    private val spacesRe = Regex("""\s+""")
 
     fun parse(input: String, today: LocalDate): QuickParsed {
         var rest = input.trim()
@@ -42,8 +48,7 @@ object QuickParse {
 
         // ---- date ----
         var date: LocalDate? = null
-        val md = Regex("""(\d{1,2})月(\d{1,2})日""").find(rest)
-            ?: Regex("""(\d{1,2})/(\d{1,2})""").find(rest)
+        val md = mdKanjiRe.find(rest) ?: mdSlashRe.find(rest)
         if (md != null) {
             val month = md.groupValues[1].toInt()
             val day = md.groupValues[2].toInt()
@@ -59,15 +64,15 @@ object QuickParse {
                 rest.contains("明日") -> { date = today.plusDays(1); rest = rest.replaceFirst("明日", " ") }
                 rest.contains("今日") -> { date = today; rest = rest.replaceFirst("今日", " ") }
                 else -> {
-                    val dowMatch = Regex("""(来週)?\s*([月火水木金土日])曜(日)?""").find(rest)
+                    val dowMatch = dowRe.find(rest)
                     if (dowMatch != null) {
                         val targetDow = dowKanji.indexOf(dowMatch.groupValues[2]) + 1 // 1=Mon..7=Sun
-                        var d = today
-                        if (dowMatch.groupValues[1] == "来週") {
+                        val d = if (dowMatch.groupValues[1] == "来週") {
                             // Next week's that weekday.
-                            d = today.plusDays((7 - today.dayOfWeek.value).toLong() + targetDow)
+                            today.plusDays((7 - today.dayOfWeek.value).toLong() + targetDow)
                         } else {
-                            while (d.dayOfWeek.value != targetDow) d = d.plusDays(1)
+                            val delta = (targetDow - today.dayOfWeek.value + 7) % 7
+                            today.plusDays(delta.toLong())
                         }
                         date = d
                         rest = rest.removeRange(dowMatch.range)
@@ -80,7 +85,6 @@ object QuickParse {
         var start: Int? = null
         var end: Int? = null
         if (!allDay) {
-            val timeRe = Regex("""(午前|午後)?\s*(\d{1,2})(?:時半|時(\d{1,2})分?|時|:(\d{2}))?""")
             val matches = timeRe.findAll(rest).toList()
             // A match only counts as a time when it carries a unit
             // (時 or :) — bare numbers belong to the title. A number
@@ -119,7 +123,7 @@ object QuickParse {
                 }
                 if (end == null && start != null) {
                     // Duration right after the start: 「2時間」「30分」「1時間半」.
-                    val dur = Regex("""(\d{1,3})\s*時間\s*(半)?|(\d{1,3})\s*分""").find(rest)
+                    val dur = durRe.find(rest)
                     if (dur != null) {
                         val durMin = when {
                             dur.groupValues[1].isNotEmpty() ->
@@ -138,7 +142,7 @@ object QuickParse {
         // Leftover range glue ("から" / "まで" orphaned between the
         // two removed times) is stripped at the edges only — the same
         // characters inside the title itself are left alone.
-        var title = rest.replace(Regex("""\s+"""), " ").trim(' ', '、', '。', '・', '：', ':', '〜', '~', '-', '－')
+        var title = rest.replace(spacesRe, " ").trim(' ', '、', '。', '・', '：', ':', '〜', '~', '-', '－')
         if (title.startsWith("から")) title = title.removePrefix("から").trim()
         if (title.startsWith("まで")) title = title.removePrefix("まで").trim()
         if (title.endsWith("から")) title = title.removeSuffix("から").trim()
