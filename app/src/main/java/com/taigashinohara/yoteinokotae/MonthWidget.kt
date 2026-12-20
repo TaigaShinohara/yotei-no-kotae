@@ -25,7 +25,9 @@ import java.time.YearMonth
  */
 class MonthWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        for (id in ids) manager.updateAppWidget(id, buildViews(context))
+        if (ids.isEmpty()) return
+        val views = buildViews(context)
+        for (id in ids) manager.updateAppWidget(id, views)
     }
 
     companion object {
@@ -68,15 +70,17 @@ class MonthWidgetProvider : AppWidgetProvider() {
             }
             val today = LocalDate.now()
             val ym = YearMonth.from(today)
+            val monthStart = ym.atDay(1)
+            val monthEnd = ym.atEndOfMonth()
             // One dot per busy day, in the first event's resolved colour.
-            val dotColorByDay = mutableMapOf<LocalDate, Int>()
-            val occurrences = core.eventsBetween(ym.atDay(1), ym.atEndOfMonth()).filter { visible(it) }
+            val dotColorByDay = HashMap<LocalDate, Int>(32)
+            val occurrences = core.eventsBetween(monthStart, monthEnd).filter { visible(it) }
             for (occ in occurrences) {
-                var d = maxOf(occ.date, ym.atDay(1))
-                val last = minOf(occ.endDate, ym.atEndOfMonth())
+                var d = maxOf(occ.date, monthStart)
+                val last = minOf(occ.endDate, monthEnd)
                 while (!d.isAfter(last)) {
                     if (d !in dotColorByDay) {
-                        dotColorByDay[d] = EventPalette.resolveKey(occ, book.all())
+                        dotColorByDay[d] = EventPalette.resolveKey(occ, book)
                             ?.let { EventPalette.argb(it, night) }
                             ?: when (occ.owner) {
                                 Owner.SELF -> tok.DotSelf
@@ -87,11 +91,12 @@ class MonthWidgetProvider : AppWidgetProvider() {
                     d = d.plusDays(1)
                 }
             }
+            val boldTypeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             // Title: the same big quiet month title as the app header.
             paint.color = tok.Ink
             paint.textSize = 21f * density
-            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            paint.typeface = boldTypeface
             paint.textAlign = Paint.Align.LEFT
             canvas.drawText("${ym.year}年${ym.monthValue}月", 4f * density, 26f * density, paint)
             // Weekday header, honouring the week-start setting.
@@ -109,15 +114,14 @@ class MonthWidgetProvider : AppWidgetProvider() {
             }
             // Day numbers: today circled, Sundays/holidays tinted,
             // busy days bold with their dot underneath.
-            val first = ym.atDay(1)
-            val lead = if (mondayStart) first.dayOfWeek.value - 1 else first.dayOfWeek.value % 7
-            var day = first.minusDays(lead.toLong())
+            val lead = if (mondayStart) monthStart.dayOfWeek.value - 1 else monthStart.dayOfWeek.value % 7
+            var day = monthStart.minusDays(lead.toLong())
             paint.textSize = 12.5f * density
             for (r in 0 until 6) {
                 for (c in 0 until 7) {
                     val cx = colW * (c + 0.5f)
                     val cy = gridTop + 24f * density + rowH * r
-                    val inMonth = YearMonth.from(day) == ym
+                    val inMonth = day.year == ym.year && day.monthValue == ym.monthValue
                     if (inMonth && day == today) {
                         paint.color = tok.Today
                         canvas.drawCircle(cx, cy - 4.5f * density, 11f * density, paint)
@@ -128,15 +132,12 @@ class MonthWidgetProvider : AppWidgetProvider() {
                         day.dayOfWeek.value == 7 || holiday != null -> tok.SundayText
                         else -> tok.Ink
                     }
-                    paint.typeface = if (inMonth && dotColorByDay.containsKey(day)) {
-                        Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    } else Typeface.DEFAULT
+                    val dotColor = if (inMonth) dotColorByDay[day] else null
+                    paint.typeface = if (dotColor != null) boldTypeface else Typeface.DEFAULT
                     canvas.drawText(day.dayOfMonth.toString(), cx, cy, paint)
-                    if (inMonth) {
-                        dotColorByDay[day]?.let { color ->
-                            paint.color = color
-                            canvas.drawCircle(cx, cy + 5.5f * density, 2.2f * density, paint)
-                        }
+                    if (dotColor != null) {
+                        paint.color = dotColor
+                        canvas.drawCircle(cx, cy + 5.5f * density, 2.2f * density, paint)
                     }
                     day = day.plusDays(1)
                 }

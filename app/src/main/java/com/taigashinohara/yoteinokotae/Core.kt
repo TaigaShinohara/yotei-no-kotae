@@ -165,6 +165,8 @@ object Recurrence {
             return if (!e.endDate.isBefore(from) && !e.date.isAfter(to) && e.date !in e.excludedDates)
                 listOf(e) else emptyList()
         }
+        val limit = if (e.repeatUntil != null && e.repeatUntil.isBefore(to)) e.repeatUntil else to
+        if (e.date.isAfter(limit)) return emptyList()
         val spanDays = java.time.temporal.ChronoUnit.DAYS.between(e.date, e.endDate)
         val result = mutableListOf<CalEvent>()
         var generated = 0L
@@ -177,15 +179,38 @@ object Recurrence {
         // MONTHLY/YEARLY have at most a handful of periods per year
         // and keep walking from 0.
         skipAhead(e, from, spanDays)?.let { (k0, gen0) -> k = k0; generated = gen0 }
+        val monday0 = if (e.repeat == Repeat.WEEKLY) mondayOf(e.date) else null
+        val weeklyDaysSorted = if (e.repeat == Repeat.WEEKLY) {
+            if (e.repeatDays.isEmpty()) intArrayOf(e.date.dayOfWeek.value)
+            else e.repeatDays.sorted().toIntArray()
+        } else null
         var stop = false
         while (!stop && k < 20000L) {
             val periodStart = periodStart(e, k) ?: break
-            val limit = if (e.repeatUntil != null && e.repeatUntil.isBefore(to)) e.repeatUntil else to
             if (periodStart.isAfter(limit)) break
-            for (cand in periodDates(e, k)) {
+            val cands = if (e.repeat == Repeat.WEEKLY && monday0 != null && weeklyDaysSorted != null) {
+                val monday = monday0.plusWeeks(k * e.repeatInterval)
+                if (k == 0L) {
+                    val list = ArrayList<LocalDate>(weeklyDaysSorted.size + 1)
+                    var hasStart = false
+                    for (dow in weeklyDaysSorted) {
+                        val d = monday.plusDays((dow - 1).toLong())
+                        if (d == e.date) hasStart = true
+                        list.add(d)
+                    }
+                    if (!hasStart) { list.add(e.date); list.sort() }
+                    list
+                } else {
+                    val list = ArrayList<LocalDate>(weeklyDaysSorted.size)
+                    for (dow in weeklyDaysSorted) list.add(monday.plusDays((dow - 1).toLong()))
+                    list
+                }
+            } else {
+                periodDates(e, k)
+            }
+            for (cand in cands) {
                 if (cand.isBefore(e.date)) continue
-                if (e.repeatUntil != null && cand.isAfter(e.repeatUntil)) { stop = true; break }
-                if (cand.isAfter(to)) { stop = true; break }
+                if (cand.isAfter(limit)) { stop = true; break }
                 if (e.repeatCount != null && generated >= e.repeatCount) { stop = true; break }
                 generated++
                 if (cand in e.excludedDates) continue
@@ -305,12 +330,13 @@ object Recurrence {
 object CellLogic {
     data class CellContent(val names: List<String>, val overflow: Int, val total: Int)
 
+    internal val EVENT_COMPARATOR: Comparator<CalEvent> = compareBy<CalEvent> { if (it.isAllDay) 0 else 1 }
+        .thenBy { it.startMinutes ?: 0 }
+        .thenBy { it.title }
+
     /** Cell display order: all-day first, then by start time. */
-    fun sortedForCell(dayEvents: List<CalEvent>): List<CalEvent> = dayEvents.sortedWith(
-        compareBy<CalEvent> { if (it.isAllDay) 0 else 1 }
-            .thenBy { it.startMinutes ?: 0 }
-            .thenBy { it.title }
-    )
+    fun sortedForCell(dayEvents: List<CalEvent>): List<CalEvent> =
+        if (dayEvents.size <= 1) dayEvents else dayEvents.sortedWith(EVENT_COMPARATOR)
 
     /** All-day first, then by start time; at most [max] names, rest as overflow. */
     fun contentFor(dayEvents: List<CalEvent>, max: Int = 2): CellContent {
@@ -344,11 +370,7 @@ object TimelineLogic {
      * 30-minute minimum instead of the old "between events, 60+ only".
      */
     fun rowsFor(dayEvents: List<CalEvent>, day: LocalDate? = null): List<TimelineRow> {
-        val sorted = dayEvents.sortedWith(
-            compareBy<CalEvent> { if (it.isAllDay) 0 else 1 }
-                .thenBy { it.startMinutes ?: 0 }
-                .thenBy { it.title }
-        )
+        val sorted = CellLogic.sortedForCell(dayEvents)
         val rows = mutableListOf<TimelineRow>()
         var cursor = 0
         var hasTimed = false
@@ -409,21 +431,54 @@ class CalendarCore(private val store: EventStore) {
     fun eventsOn(date: LocalDate): List<CalEvent> = eventsBetween(date, date)
 
     /** Occurrences whose span intersects [from, to], in the device zone. */
-    fun eventsBetween(from: LocalDate, to: LocalDate): List<CalEvent> {
+    fun eventsBetween(from: LocalDate, to: LocalDate): List<CalEvent> =
+        eventsBetweenFiltered(from, to) { true }
+
+    /**
+     * Pre-filtered occurrence expansion: skips non-matching series before
+     * running recurrence expansion or time-zone conversion.
+     */
+    private fun eventsBetweenFiltered(
+        from: LocalDate,
+        to: LocalDate,
+        preFilter: (CalEvent) -> Boolean,
+    ): List<CalEvent> {
         ensureLoaded()
+        if (events.isEmpty()) return emptyList()
         val deviceZone = ZoneId.systemDefault()
-        return events.flatMap { e ->
-            val needsConvert = e.zoneId != null && e.zoneId != deviceZone.id && !e.isAllDay
-            // A zone conversion can shift an occurrence by a day, so the
-            // expansion window widens before converting and re-filtering.
-            val occs = if (needsConvert) {
-                Recurrence.occurrences(e, from.minusDays(2), to.plusDays(2))
-                    .map { TzConvert.convert(it, deviceZone) }
+        val deviceZoneId = deviceZone.id
+        val out = ArrayList<CalEvent>()
+        var widenedFrom: LocalDate? = null
+        var widenedTo: LocalDate? = null
+        for (e in events) {
+            if (!preFilter(e)) continue
+            val needsConvert = e.zoneId != null && e.zoneId != deviceZoneId && !e.isAllDay
+            if (!needsConvert) {
+                if (e.repeat == Repeat.NONE) {
+                    if (!e.endDate.isBefore(from) && !e.date.isAfter(to) && e.date !in e.excludedDates) {
+                        out.add(e)
+                    }
+                } else {
+                    val occs = Recurrence.occurrences(e, from, to)
+                    for (occ in occs) {
+                        if (!occ.endDate.isBefore(from) && !occ.date.isAfter(to)) out.add(occ)
+                    }
+                }
             } else {
-                Recurrence.occurrences(e, from, to)
+                // A zone conversion can shift an occurrence by a day, so the
+                // expansion window widens before converting and re-filtering.
+                val wFrom = widenedFrom ?: from.minusDays(2).also { widenedFrom = it }
+                val wTo = widenedTo ?: to.plusDays(2).also { widenedTo = it }
+                val occs = Recurrence.occurrences(e, wFrom, wTo)
+                for (raw in occs) {
+                    val converted = TzConvert.convert(raw, deviceZone)
+                    if (!converted.endDate.isBefore(from) && !converted.date.isAfter(to)) {
+                        out.add(converted)
+                    }
+                }
             }
-            occs.filter { !it.endDate.isBefore(from) && !it.date.isAfter(to) }
         }
+        return out
     }
 
     fun eventsIn(month: YearMonth): List<CalEvent> =
@@ -644,10 +699,10 @@ class CalendarCore(private val store: EventStore) {
     ): List<CalEvent> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
-        return eventsBetween(from, to)
-            .filter { it.title.contains(q) || it.location.contains(q) || it.memo.contains(q) }
-            .filter { owners == null || it.owner in owners }
-            .sortedWith(compareBy<CalEvent> { it.date }.thenBy { it.startMinutes ?: -1 })
+        return eventsBetweenFiltered(from, to) { e ->
+            (owners == null || e.owner in owners) &&
+                (e.title.contains(q) || e.location.contains(q) || e.memo.contains(q))
+        }.sortedWith(compareBy<CalEvent> { it.date }.thenBy { it.startMinutes ?: -1 })
     }
 
     /** Events overlapping [from, to] on a day (all-day counts as busy). */
@@ -672,7 +727,7 @@ class CalendarCore(private val store: EventStore) {
     fun nextEvent(today: LocalDate, nowMinutes: Int, include: (CalEvent) -> Boolean = { true }): CalEvent? {
         ensureLoaded()
         val horizon = today.plusDays(370)
-        val occurrences = eventsBetween(today.minusDays(1), horizon).filter(include)
+        val occurrences = eventsBetweenFiltered(today.minusDays(1), horizon, include)
         fun startKey(e: CalEvent): Long {
             val dayEpoch = e.date.toEpochDay()
             return if (e.isAllDay) dayEpoch * 1440L + 1439
@@ -684,9 +739,17 @@ class CalendarCore(private val store: EventStore) {
             else dayEpoch * 1440L + (e.endMinutes ?: ((e.startMinutes ?: 0) + 60))
         }
         val nowKey = today.toEpochDay() * 1440L + nowMinutes
-        return occurrences
-            .filter { endKey(it) >= nowKey }
-            .minByOrNull { startKey(it) }
+        var best: CalEvent? = null
+        var bestStart = Long.MAX_VALUE
+        for (occ in occurrences) {
+            if (endKey(occ) < nowKey) continue
+            val s = startKey(occ)
+            if (best == null || s < bestStart) {
+                best = occ
+                bestStart = s
+            }
+        }
+        return best
     }
 }
 
@@ -998,6 +1061,13 @@ object IcsCodec {
     private val zone: ZoneId get() = ZoneId.systemDefault()
     private val utcFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
     private val localFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
+    private val byDayRe = Regex("^(-?\\d+)?([A-Z]{2})$")
+    private val unsupportedRruleKeys = setOf("BYMONTH", "BYWEEKNO", "BYYEARDAY", "BYHOUR", "BYMINUTE", "BYSECOND")
+    private val durWRe = Regex("(\\d+)W")
+    private val durDRe = Regex("(\\d+)D")
+    private val durHRe = Regex("(\\d+)H")
+    private val durMRe = Regex("(\\d+)M")
+    private val durSRe = Regex("(\\d+)S")
 
     const val NOTE_UNSUPPORTED_RRULE =
         "繰り返しのルールが複雑なため、最初の1回だけ取り込みました（元のカレンダーで確認してね）"
@@ -1178,7 +1248,7 @@ object IcsCodec {
         parts["BYDAY"]?.let { raw ->
             val parsed = mutableListOf<ByDay>()
             for (token in raw.split(",")) {
-                val m = Regex("^(-?\\d+)?([A-Z]{2})$").matchEntire(token.trim().uppercase())
+                val m = byDayRe.matchEntire(token.trim().uppercase())
                 val idx = m?.let { dayCodes.indexOf(it.groupValues[2]) } ?: -1
                 if (m == null || idx < 0) { unsupported = true; break }
                 parsed.add(ByDay(m.groupValues[1].toIntOrNull(), idx + 1))
@@ -1192,7 +1262,7 @@ object IcsCodec {
         val byMonthDay = parts["BYMONTHDAY"]?.let { raw ->
             raw.split(",").map { it.trim().toIntOrNull() ?: Int.MIN_VALUE }
         }
-        if (parts.keys.any { it in setOf("BYMONTH", "BYWEEKNO", "BYYEARDAY", "BYHOUR", "BYMINUTE", "BYSECOND") }) {
+        if (parts.keys.any { it in unsupportedRruleKeys }) {
             unsupported = true
         }
         var days: Set<Int> = emptySet()
@@ -1529,13 +1599,13 @@ object IcsCodec {
         s = s.removePrefix("P")
         var days = 0L
         var minutes = 0L
-        Regex("(\\d+)W").find(s)?.let { days += it.groupValues[1].toLong() * 7 }
-        Regex("(\\d+)D").find(s)?.let { days += it.groupValues[1].toLong() }
-        Regex("(\\d+)H").find(s)?.let { minutes += it.groupValues[1].toLong() * 60 }
+        durWRe.find(s)?.let { days += it.groupValues[1].toLong() * 7 }
+        durDRe.find(s)?.let { days += it.groupValues[1].toLong() }
+        durHRe.find(s)?.let { minutes += it.groupValues[1].toLong() * 60 }
         // Minutes: the M after T (or the only M in a time part).
         val timePart = s.substringAfter("T", "")
-        Regex("(\\d+)M").find(timePart)?.let { minutes += it.groupValues[1].toLong() }
-        Regex("(\\d+)S").find(timePart)?.let { minutes += it.groupValues[1].toLong() / 60 }
+        durMRe.find(timePart)?.let { minutes += it.groupValues[1].toLong() }
+        durSRe.find(timePart)?.let { minutes += it.groupValues[1].toLong() / 60 }
         return DurationParts(days, minutes)
     }
 
@@ -1564,28 +1634,37 @@ object IcsCodec {
 
     /** RFC 5545 folding: no line over 75 octets (UTF-8), continuation lines start with a space. */
     private fun fold(line: String): String {
-        val bytes = line.toByteArray(Charsets.UTF_8)
-        if (bytes.size <= 75) return line
-        val sb = StringBuilder()
-        var current = StringBuilder()
-        var currentBytes = 0
-        for (ch in line) {
-            val b = ch.toString().toByteArray(Charsets.UTF_8).size
-            val limit = if (sb.isEmpty() && currentBytes == 0) 75 else 74
-            if (currentBytes + b > limit && current.isNotEmpty()) {
-                if (sb.isNotEmpty()) sb.append("\r\n ")
-                sb.append(current)
-                current = StringBuilder()
-                currentBytes = 0
+        // Fast ASCII/short-line check before folding.
+        if (line.length <= 25) return line
+        val sb = StringBuilder(line.length + 16)
+        var lineBytes = 0
+        var limit = 75
+        var i = 0
+        val len = line.length
+        while (i < len) {
+            val ch = line[i]
+            val isSurrogatePair = Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(line[i + 1])
+            val b = when {
+                isSurrogatePair -> 4
+                ch.code <= 0x7F -> 1
+                ch.code <= 0x7FF -> 2
+                else -> 3
             }
-            current.append(ch)
-            currentBytes += b
+            if (lineBytes + b > limit && lineBytes > 0) {
+                sb.append("\r\n ")
+                lineBytes = 0
+                limit = 74
+            }
+            sb.append(ch)
+            if (isSurrogatePair) {
+                sb.append(line[i + 1])
+                i += 2
+            } else {
+                i += 1
+            }
+            lineBytes += b
         }
-        if (current.isNotEmpty()) {
-            if (sb.isNotEmpty()) sb.append("\r\n ")
-            sb.append(current)
-        }
-        return sb.toString()
+        return if (limit == 75) line else sb.toString()
     }
 
     private fun basicDate(d: LocalDate): String = "%04d%02d%02d".format(d.year, d.monthValue, d.dayOfMonth)
@@ -1695,7 +1774,15 @@ object EventPalette {
         Swatch("gray", "グレー", 0xFF8A8A8E.toInt(), 0xFF8E8E93.toInt()),
     )
 
-    fun swatch(key: String?): Swatch? = swatches.firstOrNull { it.key == key }
+    private val swatchByKey: Map<String, Swatch> = swatches.associateBy { it.key }
+    private val keyByRgb: Map<Int, String> = buildMap(swatches.size * 2) {
+        for (s in swatches) {
+            putIfAbsent(s.light and 0xFFFFFF, s.key)
+            putIfAbsent(s.dark and 0xFFFFFF, s.key)
+        }
+    }
+
+    fun swatch(key: String?): Swatch? = if (key == null) null else swatchByKey[key]
 
     /** ARGB for [key] in the given theme; null when the key is unknown. */
     fun argb(key: String?, night: Boolean): Int? =
@@ -1714,9 +1801,7 @@ object EventPalette {
         val h = hex.trim().removePrefix("#")
         if (h.length != 6) return null
         val rgb = h.toIntOrNull(16) ?: return null
-        return swatches.firstOrNull {
-            (it.light and 0xFFFFFF) == rgb || (it.dark and 0xFFFFFF) == rgb
-        }?.key
+        return keyByRgb[rgb]
     }
 
     /**
@@ -1727,6 +1812,13 @@ object EventPalette {
         if (e.colorKey != null && swatch(e.colorKey) != null) return e.colorKey
         val cid = e.calendarId ?: return null
         return calendars.firstOrNull { it.id == cid }?.colorKey
+    }
+
+    /** O(1) overload using [CalendarBook]'s id index. */
+    fun resolveKey(e: CalEvent, book: CalendarBook): String? {
+        if (e.colorKey != null && swatch(e.colorKey) != null) return e.colorKey
+        val cid = e.calendarId ?: return null
+        return book.byId(cid)?.colorKey
     }
 }
 
@@ -1741,6 +1833,7 @@ data class CalDef(val id: String, val name: String, val colorKey: String?)
  */
 class CalendarBook(private val file: File?) {
     private val defs = mutableListOf<CalDef>()
+    private val byIdMap = HashMap<String, CalDef>()
     private var loaded = false
 
     /** Whether the most recent persist failed (USE-04). */
@@ -1749,6 +1842,7 @@ class CalendarBook(private val file: File?) {
 
     fun load() {
         defs.clear()
+        byIdMap.clear()
         val f = file
         if (f != null && f.exists()) {
             try {
@@ -1763,11 +1857,13 @@ class CalendarBook(private val file: File?) {
                         val rawColor = if (o.has("color") && !o.isNull("color")) {
                             o.optString("color").takeIf { it.isNotEmpty() }
                         } else null
-                        defs.add(CalDef(
+                        val def = CalDef(
                             o.getString("id"),
                             o.getString("name"),
                             rawColor,
-                        ))
+                        )
+                        defs.add(def)
+                        byIdMap[def.id] = def
                     } catch (e: Exception) { /* skip one */ }
                 }
             } catch (e: Exception) { /* a broken book never blocks the app */ }
@@ -1781,7 +1877,7 @@ class CalendarBook(private val file: File?) {
 
     fun byId(id: String?): CalDef? {
         ensureLoaded()
-        return if (id == null) null else defs.firstOrNull { it.id == id }
+        return if (id == null) null else byIdMap[id]
     }
 
     fun byName(name: String): CalDef? {
@@ -1793,6 +1889,7 @@ class CalendarBook(private val file: File?) {
         ensureLoaded()
         val idx = defs.indexOfFirst { it.id == def.id }
         if (idx >= 0) defs[idx] = def else defs.add(def)
+        byIdMap[def.id] = def
         persist()
         return def
     }
@@ -1800,14 +1897,19 @@ class CalendarBook(private val file: File?) {
     fun remove(id: String): Boolean {
         ensureLoaded()
         val removed = defs.removeAll { it.id == id }
-        if (removed) persist()
+        if (removed) {
+            byIdMap.remove(id)
+            persist()
+        }
         return removed
     }
 
     /** Replace the whole book (full-backup restore, GAP-08). */
     fun replaceAll(newDefs: List<CalDef>) {
         defs.clear()
+        byIdMap.clear()
         defs.addAll(newDefs)
+        for (d in newDefs) byIdMap[d.id] = d
         loaded = true
         persist()
     }
