@@ -357,42 +357,6 @@ object CellLogic {
     }
 }
 
-/** Timeline rows for the selected day, with explicit free gaps. */
-sealed class TimelineRow {
-    data class EventRow(val event: CalEvent) : TimelineRow()
-    data class FreeRow(val fromMinutes: Int, val toMinutes: Int) : TimelineRow()
-}
-
-object TimelineLogic {
-    /**
-     * v0.7.0 (BASIC2-17): free gaps now span the whole day — from 00:00
-     * to the first timed event and from the last one to 24:00 — with a
-     * 30-minute minimum instead of the old "between events, 60+ only".
-     */
-    fun rowsFor(dayEvents: List<CalEvent>, day: LocalDate? = null): List<TimelineRow> {
-        val sorted = CellLogic.sortedForCell(dayEvents)
-        val rows = mutableListOf<TimelineRow>()
-        var cursor = 0
-        var hasTimed = false
-        for (e in sorted) {
-            // Portion of the event that falls on [day]: events that started
-            // earlier or end later do not join the free-gap calculation.
-            val startsToday = day == null || e.date == day
-            val endsToday = day == null || e.endDate == day
-            if (!e.isAllDay && startsToday) {
-                hasTimed = true
-                val start = e.startMinutes!!
-                if (start - cursor >= 30) rows.add(TimelineRow.FreeRow(cursor, start))
-                val endOnDay = if (endsToday) (e.endMinutes ?: (start + 60)) else 1439
-                cursor = maxOf(cursor, endOnDay)
-            }
-            rows.add(TimelineRow.EventRow(e))
-        }
-        if (hasTimed && 1440 - cursor >= 30) rows.add(TimelineRow.FreeRow(cursor, 1440))
-        return rows
-    }
-}
-
 fun formatMinutes(m: Int): String = "%d:%02d".format(m / 60, m % 60)
 
 /**

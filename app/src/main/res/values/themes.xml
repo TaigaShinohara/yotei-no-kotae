@@ -2,5 +2,8 @@
 <resources>
     <!-- App theme follows the device's dark setting (BASIC2-10): the
          light parent here, the dark parent in values-night. -->
-    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar" />
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <!-- Cursor, selection and the system pickers use the ink accent. -->
+        <item name="android:colorAccent">@color/widget_accent</item>
+    </style>
 </resources>

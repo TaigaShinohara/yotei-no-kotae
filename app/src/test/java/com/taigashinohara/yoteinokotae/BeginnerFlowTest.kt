@@ -67,6 +67,23 @@ class BeginnerFlowTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
+    private fun findByLabel(root: View, label: String): View? {
+        if (root.visibility != View.VISIBLE) return null
+        if (root.isClickable && root.contentDescription?.toString() == label) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) findByLabel(root.getChildAt(i), label)?.let { return it }
+        }
+        return null
+    }
+
+    /** Presses a control that is an icon and is known by its spoken name. */
+    private fun clickIcon(activity: MainActivity, label: String) {
+        val v = findByLabel(activity.window.decorView, label)
+        assertNotNull("icon $label", v)
+        v!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
     /** One line, and not wider than the row it sits in. */
     private fun assertOneLineInItsRow(activity: MainActivity, label: String) {
         val b = findButton(activity.window.decorView, label)
@@ -114,7 +131,9 @@ class BeginnerFlowTest {
         val perms = requested?.requestedPermissions?.toList().orEmpty()
         assertFalse(perms.contains(android.Manifest.permission.POST_NOTIFICATIONS))
         assertTrue(texts(activity).any { it.contains("この日は予定なし") })
-        assertTrue(texts(activity).any { it.contains("上下に指を滑らせます") })
+        // Moving between months does not depend on knowing the swipe.
+        assertNotNull(findByLabel(activity.window.decorView, "前の月"))
+        assertNotNull(findByLabel(activity.window.decorView, "次の月"))
     }
 
     @Test
@@ -137,7 +156,21 @@ class BeginnerFlowTest {
             "empty-day line sits at ${loc[1] + empty.height}, window is ${decor.height}",
             loc[1] >= 0 && loc[1] + empty.height <= decor.height
         )
-        assertFullyReadable(activity, "+")
+        val add = findByLabel(decor, "予定を追加")
+        assertNotNull(add)
+        add!!.getLocationOnScreen(loc)
+        assertTrue(loc[1] >= 0 && loc[1] + add.height <= decor.height)
+        assertTrue(loc[0] + add.width <= decor.width)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w800dp-h360dp-land-xhdpi")
+    fun sidewaysMonthStillShowsNames() {
+        val activity = launch()
+        activity.core.create("歯医者", LocalDate.now(), 10 * 60, 11 * 60)
+        activity.showHome()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("once in the month, once in the day", texts(activity).count { it == "歯医者" } >= 2)
     }
 
     @Test
@@ -188,28 +221,48 @@ class BeginnerFlowTest {
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun searchExplainsAnEmptyQueryAndFitsFilters() {
         val activity = launch()
-        fun findSearch(v: View): View? {
-            if (v.contentDescription?.toString() == "予定を検索" && v.isClickable) return v
+        clickIcon(activity, "予定を検索")
+        assertFullyReadable(activity, "その他")
+        assertTrue(texts(activity).any { it.contains("探す言葉を入れてください") })
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun searchResultsFollowTheTyping() {
+        val activity = launch()
+        activity.core.create("歯医者", LocalDate.now().plusDays(2), 10 * 60, 11 * 60)
+        clickIcon(activity, "予定を検索")
+        fun findInput(v: View): EditText? {
+            if (v is EditText) return v
             if (v is ViewGroup) {
-                for (i in 0 until v.childCount) findSearch(v.getChildAt(i))?.let { return it }
+                for (i in 0 until v.childCount) findInput(v.getChildAt(i))?.let { return it }
             }
             return null
         }
-        val search = findSearch(activity.window.decorView)
-        assertNotNull(search)
-        search!!.performClick()
+        findInput(activity.window.decorView)!!.setText("歯")
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(400))
+        assertTrue(texts(activity).any { it == "歯医者" })
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun allDaySwitchHidesAndRestoresTheTime() {
+        val activity = launch()
+        activity.showEditor(null, LocalDate.now())
         shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(texts(activity).any { it == "予定を検索" })
-        assertFullyReadable(activity, "その他")
-        click(activity, "検索する")
-        assertTrue(texts(activity).any { it.contains("探す言葉を入れてください") })
+        assertTrue(texts(activity).any { it == "開始" })
+        val before = texts(activity)
+        clickIcon(activity, "終日")
+        assertFalse(texts(activity).any { it == "開始" || it == "終了" })
+        clickIcon(activity, "終日")
+        assertEquals("the time that was set comes back", before, texts(activity))
     }
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun settingsSpeaksPlainlyAndBackIsAtTheTop() {
         val activity = launch()
-        click(activity, "≡")
+        clickIcon(activity, "設定")
         val shown = texts(activity)
         assertTrue(shown.any { it == "設定" })
         assertFalse(shown.any { it.contains("設定・つながる") })
@@ -218,11 +271,11 @@ class BeginnerFlowTest {
         assertFalse(shown.any { it.contains("API") })
         assertTrue(shown.any { it.contains("予定をファイルに書き出す") })
         assertTrue(shown.any { it.contains("サンプルの予定を入れて見る") })
-        val back = findButton(activity.window.decorView, "戻る")
+        val back = findByLabel(activity.window.decorView, "戻る")
         assertNotNull(back)
         val loc = IntArray(2)
         back!!.getLocationOnScreen(loc)
-        assertTrue("back sits under the title, not at the bottom", loc[1] < activity.window.decorView.height / 3)
+        assertTrue("back sits at the top", loc[1] < activity.window.decorView.height / 3)
     }
 
     @Test

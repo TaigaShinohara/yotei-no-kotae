@@ -70,27 +70,6 @@ class CoreTest {
         assertEquals(0, CellLogic.busyWeight(0))
     }
 
-    @Test fun timelineHasFreeGap() {
-        // BASIC2-17 (v0.7.0): free rows now span the whole day — from
-        // 00:00 to the first event and from the last event to 24:00 —
-        // with a 30-minute minimum (was: between events only, 60+).
-        val events = listOf(
-            CalEvent("1", "午前", day, 9 * 60, 10 * 60),
-            CalEvent("2", "午後", day, 13 * 60, 14 * 60),
-        )
-        val rows = TimelineLogic.rowsFor(events)
-        assertEquals(5, rows.size)
-        val first = rows[0] as TimelineRow.FreeRow
-        assertEquals(0, first.fromMinutes)
-        assertEquals(9 * 60, first.toMinutes)
-        val middle = rows[2] as TimelineRow.FreeRow
-        assertEquals(10 * 60, middle.fromMinutes)
-        assertEquals(13 * 60, middle.toMinutes)
-        val last = rows[4] as TimelineRow.FreeRow
-        assertEquals(14 * 60, last.fromMinutes)
-        assertEquals(24 * 60, last.toMinutes)
-    }
-
     @Test fun icsRoundTrip() {
         val events = listOf(
             CalEvent("id-1", "クリニック, 本院", day, 12 * 60, 13 * 60, Owner.SELF, "大阪", "メモ"),

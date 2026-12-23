@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -56,12 +57,25 @@ class MainActivityTest {
         return null
     }
 
+    /** The calendar view whose tab is marked as the current one. */
+    private fun selectedTab(root: View): String? {
+        if (root is Button && root.isSelected) return root.text.toString()
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) selectedTab(root.getChildAt(i))?.let { return it }
+        }
+        return null
+    }
+
     private fun findFirstEditText(root: View): EditText? {
         if (root is EditText) return root
         if (root is ViewGroup) {
             for (i in 0 until root.childCount) findFirstEditText(root.getChildAt(i))?.let { return it }
         }
         return null
+    }
+
+    @After fun restoreTheClock() {
+        MainActivity.wallClock = java.time.Clock.systemDefaultZone()
     }
 
     @Test fun homeShowsGridAndEmptyTimeline() {
@@ -82,10 +96,8 @@ class MainActivityTest {
         val decor = activity.window.decorView
         val texts = mutableListOf<String>()
         allText(decor, texts)
-        // Name appears twice: once in the month cell (since v0.11.0
-        // the cell text carries the owner dot as a leading "●" span),
-        // once in the timeline.
-        assertTrue(texts.count { it == "クリニック" || (it.startsWith("●") && it.endsWith("クリニック")) } >= 2)
+        // Name appears twice: on its strip in the month and in the day.
+        assertTrue(texts.count { it == "クリニック" } >= 2)
         assertNotNull(findByTag(decor, "cell_$today"))
     }
 
@@ -104,9 +116,7 @@ class MainActivityTest {
         val activity = launch()
         activity.showWeek(LocalDate.now())
         shadowOf(Looper.getMainLooper()).idle()
-        val texts = mutableListOf<String>()
-        allText(activity.window.decorView, texts)
-        assertTrue(texts.any { it.contains("からの週") })
+        assertEquals("週", selectedTab(activity.window.decorView))
     }
 
     @Test fun darkModeHomeRenders() {
@@ -166,10 +176,8 @@ class MainActivityTest {
         activity.showWeek(LocalDate.now())
         shadowOf(Looper.getMainLooper()).idle()
         shadowOf(Looper.getMainLooper()).idleFor(60, TimeUnit.SECONDS)
-        val texts = mutableListOf<String>()
-        allText(activity.window.decorView, texts)
-        assertTrue("the week view must survive the undo window",
-            texts.any { it.contains("からの週") })
+        assertEquals("the week view must survive the undo window",
+            "週", selectedTab(activity.window.decorView))
         assertNull("home must not be force-shown by the undo timer",
             findByTag(activity.window.decorView, "month_grid"))
     }
@@ -205,10 +213,8 @@ class MainActivityTest {
         val restored = Robolectric.buildActivity(MainActivity::class.java)
             .create(bundle).start().restoreInstanceState(bundle).resume().visible().get()
         shadowOf(Looper.getMainLooper()).idle()
-        val texts = mutableListOf<String>()
-        allText(restored.window.decorView, texts)
-        assertTrue("the week screen must be restored",
-            texts.any { it.contains("からの週") })
+        assertEquals("the week screen must be restored",
+            "週", selectedTab(restored.window.decorView))
     }
 
     // ----- v0.11.0 device feedback: cell name width + vertical pager -----
@@ -234,11 +240,11 @@ class MainActivityTest {
         decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
     }
 
-    /** Cell event-name views carry the owner dot as a leading "●". */
+    /** The names shown in a cell, each on its own strip. */
     private fun nameViews(cell: View): List<TextView> {
         val out = mutableListOf<TextView>()
         fun walk(v: View) {
-            if (v is TextView && v.text?.toString()?.startsWith("●") == true) out.add(v)
+            if (v is TextView && v.tag == "name_band") out.add(v)
             if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
         }
         walk(cell)
@@ -251,10 +257,13 @@ class MainActivityTest {
         // name now fits whole (4 + 4) where the old layout managed
         // roughly 3 + 3 before the ellipsis, and a 4-character first
         // event leaves its line to a second event.
+        val zone = java.time.ZoneId.systemDefault()
+        MainActivity.wallClock = java.time.Clock.fixed(
+            LocalDate.of(2026, 12, 15).atTime(14, 0).atZone(zone).toInstant(), zone)
         val activity = launch()
-        val day = LocalDate.now().plusDays(1)
+        val day = LocalDate.now(MainActivity.wallClock).plusDays(1)
         activity.core.create("あいうえおかきく", day, 9 * 60, 10 * 60, Owner.SELF)
-        val day2 = LocalDate.now().plusDays(2)
+        val day2 = day.plusDays(1)
         activity.core.create("れい送り", day2, 8 * 60, 8 * 60 + 20, Owner.COUPLE)
         activity.core.create("クリニック", day2, 12 * 60, 13 * 60, Owner.SELF)
         activity.showHome()
@@ -271,14 +280,59 @@ class MainActivityTest {
         assertEquals("the 8-char name wraps to exactly 2 lines", 2, layout.lineCount)
         assertEquals("no character is ellipsized away", 0, layout.getEllipsisCount(1))
         assertTrue(
-            "at least 4 name characters ride the first line (dot + space + 4)",
-            layout.getLineEnd(0) >= 6
+            "at least 4 name characters ride the first line",
+            layout.getLineEnd(0) >= 4
         )
 
         val cell2 = findByTag(grid, "cell_$day2") as ViewGroup
         val names2 = nameViews(cell2)
         assertEquals("4-char first event + second event both show", 2, names2.size)
         assertEquals(1, names2[0].layout.lineCount)
+    }
+
+    @Test fun everyShownNameFitsInsideItsCell() {
+        // Whatever the day holds, a name is never cut by the cell's
+        // lower edge, and shown names + "+N" add up to the day's count.
+        val zone = java.time.ZoneId.systemDefault()
+        MainActivity.wallClock = java.time.Clock.fixed(
+            LocalDate.of(2026, 5, 13).atTime(14, 0).atZone(zone).toInstant(), zone)
+        val activity = launch()
+        val core = activity.core
+        core.create("長い旅行の名前", LocalDate.of(2026, 5, 1), null, null, endDate = LocalDate.of(2026, 5, 6))
+        core.create("ふたりの連休", LocalDate.of(2026, 5, 4), null, null, Owner.COUPLE, endDate = LocalDate.of(2026, 5, 5))
+        for (d in 4..8) for (i in 1..3) {
+            core.create("打ち合わせの予定$i", LocalDate.of(2026, 5, d), 9 * 60 + i, 10 * 60 + i)
+        }
+        activity.showHome()
+        shadowOf(Looper.getMainLooper()).idle()
+        val decor = activity.window.decorView
+        ensureLaidOut(decor)
+        val grid = centreGrid(decor)
+        for (d in 1..31) {
+            val day = LocalDate.of(2026, 5, d)
+            val cell = findByTag(grid, "cell_$day") as ViewGroup
+            val names = nameViews(cell)
+            for (n in names) assertTrue("$day: ${n.text} ends at ${n.bottom} of ${cell.height}", n.bottom <= cell.height)
+            val more = (cell.findViewWithTag<TextView>("more_count")?.text?.toString() ?: "+0").drop(1).toInt()
+            val events = core.eventsOn(day)
+            val strips = events.size - names.size - more
+            assertTrue("$day: ${names.size} names, +$more of ${events.size}",
+                strips in 0..events.count { it.isMultiDay } && names.size + strips <= 2)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun viewTabsReplaceEachOtherAndBackReturnsToTheMonth() {
+        val activity = launch()
+        val decor = activity.window.decorView
+        for (label in listOf("週", "リスト", "年", "週")) {
+            findButtonByText(decor, label)!!.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(label, selectedTab(decor))
+        }
+        activity.onBackPressed()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("月", selectedTab(decor))
     }
 
     @Test fun verticalDragPagesTheMonthAndHorizontalDragDoesNot() {
@@ -345,7 +399,7 @@ class MainActivityTest {
         shadowOf(Looper.getMainLooper()).idle()
         val texts = mutableListOf<String>()
         allText(activity.window.decorView, texts)
-        assertTrue(texts.any { it.contains("からの予定") })
+        assertEquals("リスト", selectedTab(activity.window.decorView))
         assertTrue(texts.any { it.contains("リストの予定") })
     }
 

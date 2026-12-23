@@ -43,24 +43,24 @@ class YoteiWidgetProvider : AppWidgetProvider() {
                 return prefs.getBoolean("show_cald_$cid", true)
             }
             val next = core.nextEvent(today, nowMinutes, ::visible)
-            // The only colour in the widget is the next event's owner
-            // dot (YOHAKU-14); its value comes from the same generated
+            // The only colour in the widget is the next event's colour
+            // bar, the same mark as in the app's rows (YOHAKU-14); its value comes from the same generated
             // tokens as the app, picked by the device dark setting.
             val night = (context.resources.configuration.uiMode and
                 android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
                 android.content.res.Configuration.UI_MODE_NIGHT_YES
             val tok = if (night) YohakuDark else YohakuLight
             if (next == null) {
-                views.setTextViewText(R.id.widget_next_dot, "")
+                views.setViewVisibility(R.id.widget_next_bar, android.view.View.GONE)
                 views.setTextViewText(R.id.widget_next, "次の予定はありません")
                 views.setTextViewText(R.id.widget_today, "")
             } else {
-                views.setTextViewText(R.id.widget_next_dot, "●")
-                // The dot carries the resolved colour (GAP-04/11):
+                views.setViewVisibility(R.id.widget_next_bar, android.view.View.VISIBLE)
+                // The bar carries the resolved colour (GAP-04/11):
                 // the event's own, its calendar's, or the owner's.
                 val resolved = EventPalette.resolveKey(next, calendarBook)
                     ?.let { EventPalette.argb(it, night) }
-                views.setTextColor(R.id.widget_next_dot, resolved ?: when (next.owner) {
+                views.setInt(R.id.widget_next_bar, "setBackgroundColor", resolved ?: when (next.owner) {
                     Owner.SELF -> tok.DotSelf
                     Owner.COUPLE -> tok.DotPair
                     Owner.OTHER -> tok.DotOther
@@ -72,7 +72,7 @@ class YoteiWidgetProvider : AppWidgetProvider() {
                     if (diff >= 60) "（あと${diff / 60}時間${if (diff % 60 > 0) "${diff % 60}分" else ""}）"
                     else if (diff > 0) "（あと${diff}分）" else ""
                 } else ""
-                views.setTextViewText(R.id.widget_next, "次: $dateLabel $timeLabel ${next.title}$until")
+                views.setTextViewText(R.id.widget_next, "$dateLabel $timeLabel ${next.title}$until")
                 val remaining = core.eventsOn(today)
                     .filter { visible(it) }
                     .filter { it.id != next.id }
