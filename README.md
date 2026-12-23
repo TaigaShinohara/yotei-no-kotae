@@ -16,6 +16,7 @@
 - .ics の読み込み・書き出し、iCal URL の自動取り込み
 - データ全体のバックアップ／復元＋日次の自動バックアップ（7世代）
 - ゴミ箱（30日保持）と取り消し
+- 初めて開いた人への短い案内（docs/ONBOARDING.md。設定の「使い方を見る」から見直せます）
 
 Google カレンダーとの双方向同期は開発中です（docs/GOOGLE_SYNC_PLAN.md）。
 
@@ -27,7 +28,7 @@ Google カレンダーとの双方向同期は開発中です（docs/GOOGLE_SYNC
 
 ## バージョン
 
-現行 v0.15.0（versionCode 16）
+現行 v0.16.0（versionCode 17）
 
 ## ライセンス
 

@@ -30,6 +30,8 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
 class MainActivityTest {
 
+    @org.junit.Before fun pastTheFirstRunPages() = OnboardingTest.markDone()
+
     private fun launch(): MainActivity {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         shadowOf(Looper.getMainLooper()).idle()
