@@ -15,9 +15,10 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 /**
- * Month mini widget (GAP-13): the current month as a small map —
- * day numbers, today circled, one colour dot under each day that
- * carries an event. RemoteViews cannot host a real grid, so the
+ * Month mini widget (GAP-13): the current month with names, in the
+ * app's own language (v0.15.0) — today in ink, each day's first event
+ * as a name on a pale strip, a trip as one strip across its days, and
+ * "+N" for the rest. RemoteViews cannot host a real grid, so the
  * month is drawn into a bitmap with the yohaku tokens (the same
  * values the app and the glance widget use). Tapping opens the app
  * on the month home. Real-device rendering is unverified — it sits
@@ -72,25 +73,19 @@ class MonthWidgetProvider : AppWidgetProvider() {
             val ym = YearMonth.from(today)
             val monthStart = ym.atDay(1)
             val monthEnd = ym.atEndOfMonth()
-            // One dot per busy day, in the first event's resolved colour.
-            val dotColorByDay = HashMap<LocalDate, Int>(32)
+            fun startOf(d: LocalDate) =
+                d.minusDays((if (mondayStart) d.dayOfWeek.value - 1 else d.dayOfWeek.value % 7).toLong())
+            val gridStart = startOf(monthStart)
+            val weeks = ((startOf(monthEnd).toEpochDay() - gridStart.toEpochDay()) / 7 + 1).toInt()
             val occurrences = core.eventsBetween(monthStart, monthEnd).filter { visible(it) }
-            for (occ in occurrences) {
-                var d = maxOf(occ.date, monthStart)
-                val last = minOf(occ.endDate, monthEnd)
-                while (!d.isAfter(last)) {
-                    if (d !in dotColorByDay) {
-                        dotColorByDay[d] = EventPalette.resolveKey(occ, book)
-                            ?.let { EventPalette.argb(it, night) }
-                            ?: when (occ.owner) {
-                                Owner.SELF -> tok.DotSelf
-                                Owner.COUPLE -> tok.DotPair
-                                Owner.OTHER -> tok.DotOther
-                            }
-                    }
-                    d = d.plusDays(1)
-                }
-            }
+            val byDay = AgendaLogic.group(occurrences, monthStart, monthEnd).toMap()
+            fun stripColor(e: CalEvent): Int = BandColor.of(
+                EventPalette.resolveKey(e, book)?.let { EventPalette.argb(it, night) } ?: when (e.owner) {
+                    Owner.SELF -> tok.DotSelf
+                    Owner.COUPLE -> tok.DotPair
+                    Owner.OTHER -> tok.DotOther
+                }, night
+            )
             val boldTypeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             // Title: the same big quiet month title as the app header.
@@ -104,42 +99,85 @@ class MonthWidgetProvider : AppWidgetProvider() {
             val order = if (mondayStart) listOf(1, 2, 3, 4, 5, 6, 0) else (0..6).toList()
             val gridTop = 40f * density
             val colW = w / 7f
-            val rowH = (h - gridTop) / 6.4f
             paint.textSize = 10f * density
             paint.typeface = Typeface.DEFAULT
             paint.textAlign = Paint.Align.CENTER
             order.forEachIndexed { i, dowIdx ->
                 paint.color = if (dowIdx == 0) tok.SundayText else tok.TextSecondary
-                canvas.drawText(labels[dowIdx], colW * (i + 0.5f), gridTop + 10f * density, paint)
+                canvas.drawText(labels[dowIdx], colW * i + 11f * density, gridTop + 10f * density, paint)
             }
-            // Day numbers: today circled, Sundays/holidays tinted,
-            // busy days bold with their dot underneath.
-            val lead = if (mondayStart) monthStart.dayOfWeek.value - 1 else monthStart.dayOfWeek.value % 7
-            var day = monthStart.minusDays(lead.toLong())
-            paint.textSize = 12.5f * density
-            for (r in 0 until 6) {
+            val rowTop = gridTop + 16f * density
+            val weekH = (h - rowTop) / weeks
+            val stripH = 14f * density
+            val stripTop = 19f * density
+            val inset = 1f * density
+            val radius = 4f * density
+            val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            /** One name strip; [opens] / [closes] round only real ends. */
+            fun strip(e: CalEvent, x0: Float, x1: Float, top: Float, opens: Boolean, closes: Boolean) {
+                val left = if (opens) x0 + inset else x0
+                val right = if (closes) x1 - inset else x1
+                val l = if (opens) radius else 0f
+                val r = if (closes) radius else 0f
+                paint.color = stripColor(e)
+                canvas.drawPath(android.graphics.Path().apply {
+                    addRoundRect(left, top, right, top + stripH,
+                        floatArrayOf(l, l, r, r, r, r, l, l), android.graphics.Path.Direction.CW)
+                }, paint)
+                val label = Paint(paint).apply {
+                    color = tok.Ink
+                    textSize = 9f * density
+                    typeface = medium
+                    textAlign = Paint.Align.LEFT
+                }
+                val room = right - left - 5f * density
+                // Whole characters that fit, without "…": in a strip this
+                // narrow the mark would cost a readable character.
+                val name = e.title.take(label.breakText(e.title, true, room, null))
+                canvas.drawText(name, left + 3f * density, top + 10.3f * density, label)
+            }
+            for (r in 0 until weeks) {
+                val weekStart = gridStart.plusDays(r * 7L)
+                val top = rowTop + weekH * r
+                val bands = BandLogic.weekBands(weekStart, byDay, maxLanes = 1)
+                for (b in bands) strip(
+                    b.event, colW * b.startCol, colW * (b.endCol + 1), top + stripTop, b.opens, b.closes
+                )
                 for (c in 0 until 7) {
-                    val cx = colW * (c + 0.5f)
-                    val cy = gridTop + 24f * density + rowH * r
-                    val inMonth = day.year == ym.year && day.monthValue == ym.monthValue
-                    if (inMonth && day == today) {
-                        paint.color = tok.Today
-                        canvas.drawCircle(cx, cy - 4.5f * density, 11f * density, paint)
+                    val day = weekStart.plusDays(c.toLong())
+                    if (YearMonth.from(day) != ym) continue
+                    val cx = colW * c + 11f * density
+                    val cy = top + 9f * density
+                    val isToday = day == today
+                    if (isToday) {
+                        paint.color = tok.Ink
+                        canvas.drawCircle(cx, cy, 9.5f * density, paint)
                     }
                     val holiday = if (showHolidays) JapaneseHolidays.nameOn(day) else null
                     paint.color = when {
-                        !inMonth -> tok.TextTertiary
+                        isToday -> tok.OnAccent
                         day.dayOfWeek.value == 7 || holiday != null -> tok.SundayText
+                        day.isBefore(today) -> tok.TextSecondary
                         else -> tok.Ink
                     }
-                    val dotColor = if (inMonth) dotColorByDay[day] else null
-                    paint.typeface = if (dotColor != null) boldTypeface else Typeface.DEFAULT
-                    canvas.drawText(day.dayOfMonth.toString(), cx, cy, paint)
-                    if (dotColor != null) {
-                        paint.color = dotColor
-                        canvas.drawCircle(cx, cy + 5.5f * density, 2.2f * density, paint)
+                    paint.textAlign = Paint.Align.CENTER
+                    paint.textSize = 12f * density
+                    paint.typeface = if (isToday) boldTypeface else Typeface.DEFAULT
+                    canvas.drawText(day.dayOfMonth.toString(), cx, cy + 4.3f * density, paint)
+                    val events = CellLogic.sortedForCell(byDay[day].orEmpty())
+                    var shown = 1
+                    if (bands.none { c in it.startCol..it.endCol }) {
+                        val first = events.firstOrNull { !it.isMultiDay }
+                        if (first != null) strip(first, colW * c, colW * (c + 1), top + stripTop, true, true)
+                        else shown = 0
                     }
-                    day = day.plusDays(1)
+                    if (events.size > shown) {
+                        paint.color = tok.TextSecondary
+                        paint.textAlign = Paint.Align.RIGHT
+                        paint.textSize = 9f * density
+                        paint.typeface = Typeface.DEFAULT
+                        canvas.drawText("+${events.size - shown}", colW * (c + 1) - 3f * density, cy + 3.5f * density, paint)
+                    }
                 }
             }
             return bmp
