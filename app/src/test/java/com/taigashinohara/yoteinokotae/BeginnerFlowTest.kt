@@ -31,6 +31,8 @@ import java.time.LocalDate
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BeginnerFlowTest {
 
+    @org.junit.Before fun pastTheFirstRunPages() = OnboardingTest.markDone()
+
     private fun launch(): MainActivity {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         shadowOf(Looper.getMainLooper()).idle()

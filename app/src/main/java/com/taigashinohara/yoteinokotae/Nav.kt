@@ -30,6 +30,8 @@ sealed interface ScreenState {
     data class Agenda(val anchor: LocalDate) : ScreenState
     data class Year(val year: Int) : ScreenState
     data object Trash : ScreenState
+    /** The first-run flow, with its page and answers so far. */
+    data class Onboarding(val state: OnboardingState) : ScreenState
 }
 
 /**
@@ -141,6 +143,9 @@ object ScreenStateCodec {
     private const val K_WEEK_ANCHOR = "nav_week_anchor"
     private const val K_AGENDA_ANCHOR = "nav_agenda_anchor"
     private const val K_YEAR = "nav_year"
+    private const val K_ONB_PAGE = "nav_onb_page"
+    private const val K_ONB_CHOICE = "nav_onb_choice"
+    private const val K_ONB_DAY = "nav_onb_day"
     private const val K_MONTH = "nav_month"
     private const val K_SELECTED = "nav_selected"
     private const val K_DRAFT_TITLE = "nav_draft_title"
@@ -192,6 +197,12 @@ object ScreenStateCodec {
                 m[K_YEAR] = screen.year.toString()
             }
             ScreenState.Trash -> m[K_SCREEN] = "trash"
+            is ScreenState.Onboarding -> {
+                m[K_SCREEN] = "onboarding"
+                m[K_ONB_PAGE] = screen.state.page.name
+                m[K_ONB_CHOICE] = screen.state.choice?.name ?: ""
+                m[K_ONB_DAY] = screen.state.pickedDay?.toEpochDay()?.toString() ?: ""
+            }
         }
         if (draft != null) {
             m[K_DRAFT_TITLE] = draft.title
@@ -234,6 +245,13 @@ object ScreenStateCodec {
             "agenda" -> ScreenState.Agenda(epoch(K_AGENDA_ANCHOR) ?: return null)
             "year" -> ScreenState.Year(map[K_YEAR]?.toIntOrNull() ?: return null)
             "trash" -> ScreenState.Trash
+            "onboarding" -> ScreenState.Onboarding(
+                OnboardingState(
+                    OnboardingPage.entries.firstOrNull { it.name == map[K_ONB_PAGE] } ?: return null,
+                    OnboardingChoice.of(map[K_ONB_CHOICE]),
+                    epoch(K_ONB_DAY)
+                )
+            )
             else -> return null
         }
         val draft = if (screen is ScreenState.Editor && map.containsKey(K_DRAFT_DATE)) {

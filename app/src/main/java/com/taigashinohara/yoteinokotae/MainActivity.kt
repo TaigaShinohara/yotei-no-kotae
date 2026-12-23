@@ -104,6 +104,9 @@ import java.time.YearMonth
  * header and tabs, one event row serves every list, back is the
  * arrow at the top left, and settings, form and detail use the same
  * ruled rows.
+ * v0.16.0 adds the first-run flow (docs/ONBOARDING.md): twelve short
+ * pages for an empty calendar only, ending in the form for the day
+ * the person pressed.
  */
 class MainActivity : Activity() {
 
@@ -173,6 +176,7 @@ class MainActivity : Activity() {
     private var sheetTitleView: TextView? = null
     private var sheetBodyView: LinearLayout? = null
     private var undoBarView: View? = null
+    private var onboardingView: OnboardingView? = null
 
     // Yohaku palette: every colour comes from the generated tokens
     // (YohakuTokens.kt, from the yohaku_design skill's tokens.json) —
@@ -270,6 +274,9 @@ class MainActivity : Activity() {
         } else if (nav.current == ScreenState.Home) {
             // Turning the phone moves the day beside or below the month.
             showHome()
+        } else if (nav.current is ScreenState.Onboarding) {
+            // The words move beside or below the picture.
+            showScreen(nav.current, ScreenAnim.NONE)
         }
     }
 
@@ -378,6 +385,18 @@ class MainActivity : Activity() {
     }
 
     private val prefs by lazy { getSharedPreferences("yotei_prefs", MODE_PRIVATE) }
+    /** The first-run flow last finished, skipped or not needed. */
+    private var onboardingVersion: Int
+        get() = prefs.getInt(PREF_ONBOARDING_VERSION, 0)
+        set(v) = prefs.edit().putInt(PREF_ONBOARDING_VERSION, v).apply()
+    /** Kept on the device only; it words the empty home's hint. */
+    private var onboardingChoice: OnboardingChoice?
+        get() = OnboardingChoice.of(prefs.getString("onboarding_choice", null))
+        set(v) = prefs.edit().putString("onboarding_choice", v?.name).apply()
+    /** The first success, apart from having finished the flow. */
+    private var firstEventSaved: Boolean
+        get() = prefs.getBoolean("first_event_saved", false)
+        set(v) = prefs.edit().putBoolean("first_event_saved", v).apply()
     private var weekStartMonday: Boolean
         get() = prefs.getBoolean("week_start_monday", false)
         set(v) = prefs.edit().putBoolean("week_start_monday", v).apply()
@@ -543,9 +562,94 @@ class MainActivity : Activity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_ADD, false) == true) {
             showHome()
             showEditor(null, selectedDate)
+        } else if (focus == Long.MIN_VALUE && needsOnboarding()) {
+            // Opened again from the launcher midway: stay on the page.
+            if (nav.current !is ScreenState.Onboarding) showOnboarding(OnboardingState())
         } else {
             showHome()
         }
+    }
+
+    // ---------- First run (v0.16.0, docs/ONBOARDING.md) ----------
+
+    /** Only for a calendar nobody has used. Someone who already has
+     * events is marked as past it, so emptying the calendar later does
+     * not bring the flow up. */
+    private fun needsOnboarding(): Boolean {
+        if (onboardingVersion >= OnboardingFlow.VERSION) return false
+        if (core.all().isEmpty() && trashBin.entries().isEmpty()) return true
+        onboardingVersion = OnboardingFlow.VERSION
+        firstEventSaved = true
+        return false
+    }
+
+    private fun showOnboarding(state: OnboardingState, anim: ScreenAnim = ScreenAnim.NONE) {
+        onHome = false
+        // First run has nothing behind it; from settings, Back returns.
+        val firstRun = nav.current == ScreenState.Home && nav.depth == 0
+        if (firstRun && !restoringNav) nav.reset(ScreenState.Onboarding(state))
+        else enterScreen(ScreenState.Onboarding(state))
+        val root = rootFrame(groupedBg, anim)
+        val view = OnboardingView(
+            this, state, LocalDate.now(wallClock), weekStartMonday, night, onboardingHost
+        )
+        onboardingView = view
+        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private val onboardingHost = object : OnboardingView.Host {
+        override fun onOnboardingState(state: OnboardingState) {
+            nav.replace(ScreenState.Onboarding(state))
+        }
+        override fun onOnboardingSkip() = leaveOnboarding()
+        override fun onOnboardingTryLater() {
+            Toast.makeText(this@MainActivity, "あとで、＋ボタンから入れられます", Toast.LENGTH_SHORT).show()
+            leaveOnboarding()
+        }
+        override fun onOnboardingFinish(state: OnboardingState) {
+            closeOnboarding(state)
+            // The pressed day is the first event's day.
+            state.pickedDay?.let { selectedDate = it; displayedMonth = YearMonth.from(it) }
+            showHome()
+            showEditor(null, selectedDate, ScreenAnim.ENTER)
+        }
+        override fun onOnboardingLeave() = doGoBack()
+        override fun pressFeedback(v: View) = addPressFeedback(v)
+    }
+
+    private fun closeOnboarding(state: OnboardingState?) {
+        onboardingVersion = OnboardingFlow.VERSION
+        state?.choice?.let { onboardingChoice = it }
+    }
+
+    /** Skipped or put off: no praise, no blame, just the calendar (or
+     * the settings the flow was opened from). */
+    private fun leaveOnboarding() {
+        closeOnboarding(onboardingView?.state)
+        if (nav.depth > 0) doGoBack() else showHome(ScreenAnim.FADE)
+    }
+
+    /** The one big moment: the person's own event is in the month. */
+    private fun celebrateFirstEvent() {
+        if (firstEventSaved) return
+        firstEventSaved = true
+        if (core.all().size != 1) return
+        window.decorView.performHapticFeedback(
+            if (android.os.Build.VERSION.SDK_INT >= 30) android.view.HapticFeedbackConstants.CONFIRM
+            else android.view.HapticFeedbackConstants.CONTEXT_CLICK
+        )
+        Toast.makeText(this, "最初の1件が入りました。月に名前が出ています", Toast.LENGTH_LONG).show()
+        // The new name settles into its day once.
+        val name = pagerPages.getOrNull(1)
+            ?.findViewWithTag<View>("cell_$selectedDate")?.findViewWithTag<View>("name_band") ?: return
+        if (Motion.reducedMotion(this)) return
+        name.scaleX = 1.35f
+        name.scaleY = 1.35f
+        name.animate().scaleX(1f).scaleY(1f)
+            .setStartDelay(MotionTokens.BASE_MS)
+            .setDuration(MotionTokens.SLOW_MS)
+            .setInterpolator(android.view.animation.OvershootInterpolator(2f))
+            .start()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -601,6 +705,7 @@ class MainActivity : Activity() {
                 is ScreenState.Agenda -> showAgenda(state.anchor, anim)
                 is ScreenState.Year -> showYear(state.year, anim)
                 ScreenState.Trash -> showTrash(anim)
+                is ScreenState.Onboarding -> showOnboarding(state.state, anim)
             }
         } finally {
             restoringNav = false
@@ -615,6 +720,11 @@ class MainActivity : Activity() {
      * in-app "やめる" always did. At home, Back finishes as usual.
      */
     private fun goBack() {
+        if (nav.current is ScreenState.Onboarding) {
+            // One page at a time; from the first page, out of the flow.
+            onboardingView?.back()
+            return
+        }
         if (nav.current is ScreenState.Editor && editorDirtyCheck?.invoke() == true) {
             showStyledDialog(
                 android.app.AlertDialog.Builder(this)
@@ -703,6 +813,7 @@ class MainActivity : Activity() {
         // Every screen rebuild disarms the undo timer (TRANS-02);
         // showHome re-arms it for the bar it actually shows.
         cancelUndoExpiry()
+        onboardingView = null
         setContentView(root)
         when (anim) {
             ScreenAnim.ENTER -> Motion.animateScreenIn(root, dp(MotionTokens.ENTER_SLIDE_DP).toFloat())
@@ -1760,7 +1871,7 @@ class MainActivity : Activity() {
             // USE-11: with a completely empty calendar, say how the
             // first event gets in — the only guidance a first launch needs.
             if (core.all().isEmpty()) {
-                list.addView(text("＋ボタンから最初の予定を追加できます", 12f, grayText))
+                list.addView(text(OnboardingFlow.emptyHint(onboardingChoice), 12f, grayText))
             }
         }
         for (e in CellLogic.sortedForCell(dayEvents)) list.addView(eventRow(e, selectedDate))
@@ -2865,6 +2976,7 @@ class MainActivity : Activity() {
                 refreshWidgets()
                 ReminderScheduler.reschedule(this@MainActivity, core)
                 showHome(ScreenAnim.ENTER)
+                if (existing == null && !core.lastPersistFailed) celebrateFirstEvent()
             }
         }
         screen.addView(bottomBar(saveBtn))
@@ -3440,6 +3552,8 @@ class MainActivity : Activity() {
         // USE-09: the check reads the stored events directly — it used
         // to expand ±6 months of occurrences just to answer this.
         val hasDummy = core.all().any { it.origin == DummyData.ORIGIN }
+        column.addView(sectionLabel("はじめての方へ"))
+        settingsRow("使い方を見る") { showOnboarding(OnboardingState(), ScreenAnim.ENTER) }
         column.addView(sectionLabel("サンプル"))
         val dummyRow = if (hasDummy) {
             actionRow("サンプルの予定を消す", danger) {
@@ -4150,6 +4264,7 @@ class MainActivity : Activity() {
         private const val HOME_CHROME = 150
         private const val MIN_SHEET = 176
         private const val SEARCH_WAIT_MS = 150L
+        internal const val PREF_ONBOARDING_VERSION = "onboarding_version"
         const val EXTRA_OPEN_ADD = "open_add"
         const val EXTRA_FOCUS_DATE = "focus_date"
         const val ORIGIN_ICAL = "icalurl"

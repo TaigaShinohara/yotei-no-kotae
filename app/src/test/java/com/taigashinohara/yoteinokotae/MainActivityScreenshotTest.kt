@@ -33,6 +33,8 @@ import java.time.ZoneId
 @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
 class MainActivityScreenshotTest {
 
+    @Before fun pastTheFirstRunPages() = OnboardingTest.markDone()
+
     private val picturedDay: LocalDate = LocalDate.of(2026, 12, 15)
 
     /** Goldens show 2026-12-15, 14:00. A new event that day starts at
