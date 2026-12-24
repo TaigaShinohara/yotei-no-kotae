@@ -330,17 +330,20 @@ object Recurrence {
 object CellLogic {
     data class CellContent(val names: List<String>, val overflow: Int, val total: Int)
 
-    internal val EVENT_COMPARATOR: Comparator<CalEvent> = compareBy<CalEvent> { if (it.isAllDay) 0 else 1 }
-        .thenBy { it.startMinutes ?: 0 }
-        .thenBy { it.title }
+    /** Order of the events of [day]: those filling the whole day first,
+     * then by the time they take on that day, so one carried over from
+     * the day before starts at 0:00. */
+    fun sortedForCell(dayEvents: List<CalEvent>, day: LocalDate): List<CalEvent> =
+        if (dayEvents.size <= 1) dayEvents
+        else dayEvents.sortedWith(
+            compareBy<CalEvent> { if (it.isAllDay || (it.date.isBefore(day) && it.endDate.isAfter(day))) 0 else 1 }
+                .thenBy { if (it.date.isBefore(day)) 0 else it.startMinutes ?: 0 }
+                .thenBy { it.title }
+        )
 
-    /** Cell display order: all-day first, then by start time. */
-    fun sortedForCell(dayEvents: List<CalEvent>): List<CalEvent> =
-        if (dayEvents.size <= 1) dayEvents else dayEvents.sortedWith(EVENT_COMPARATOR)
-
-    /** All-day first, then by start time; at most [max] names, rest as overflow. */
-    fun contentFor(dayEvents: List<CalEvent>, max: Int = 2): CellContent {
-        val sorted = sortedForCell(dayEvents)
+    /** In the order of [sortedForCell]; at most [max] names, rest as overflow. */
+    fun contentFor(dayEvents: List<CalEvent>, day: LocalDate, max: Int = 2): CellContent {
+        val sorted = sortedForCell(dayEvents, day)
         return CellContent(
             names = sorted.take(max).map { it.title },
             overflow = (sorted.size - max).coerceAtLeast(0),
@@ -2038,7 +2041,7 @@ object AgendaLogic {
         val out = mutableListOf<Pair<LocalDate, List<CalEvent>>>()
         var d = from
         while (!d.isAfter(to)) {
-            out.add(d to CellLogic.sortedForCell(byDay[d].orEmpty()))
+            out.add(d to CellLogic.sortedForCell(byDay[d].orEmpty(), d))
             d = d.plusDays(1)
         }
         return out

@@ -81,6 +81,25 @@ class CoreTest {
         assertEquals(emptyList<String>(), rest(7 * 60))
     }
 
+    @Test fun anEventPastMidnightIsListedByTheTimeItTakesThatDay() {
+        val next = day.plusDays(1)
+        val events = listOf(
+            CalEvent("1", "夕食", next, 18 * 60, 19 * 60),
+            CalEvent("2", "夜勤", day, 22 * 60, 6 * 60, endDate = next),
+            CalEvent("3", "朝会", next, 8 * 60, 9 * 60),
+            CalEvent("4", "出張", day, 9 * 60, 18 * 60, endDate = day.plusDays(2)),
+            CalEvent("5", "記念日", next, null, null),
+        )
+        fun order(d: LocalDate) =
+            CellLogic.sortedForCell(events.filter { !it.date.isAfter(d) && !it.endDate.isBefore(d) }, d).map { it.title }
+        assertEquals(listOf("出張", "夜勤"), order(day))
+        // A day the trip fills whole reads as all-day, like the all-day event.
+        assertEquals(setOf("出張", "記念日"), order(next).take(2).toSet())
+        assertEquals(listOf("夜勤", "朝会", "夕食"), order(next).drop(2))
+        // The list and the week use the same order.
+        assertEquals(order(next), AgendaLogic.group(events, next, next).single().second.map { it.title })
+    }
+
     @Test fun theDayBarFollowsAnEventPastMidnight() {
         fun hours(e: CalEvent, d: LocalDate) = (0..23).filter { DayBarLogic.fills(e, d, it) }
         val night = CalEvent("n", "夜勤", day, 22 * 60, 6 * 60, endDate = day.plusDays(1))
@@ -106,7 +125,7 @@ class CoreTest {
             CalEvent("3", "れい送り", day, 8 * 60, 8 * 60 + 30),
             CalEvent("4", "終日の用事", day, null, null),
         )
-        val c = CellLogic.contentFor(events)
+        val c = CellLogic.contentFor(events, day)
         assertEquals(listOf("終日の用事", "れい送り"), c.names)
         assertEquals(2, c.overflow)
         assertEquals(4, c.total)
