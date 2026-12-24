@@ -81,6 +81,24 @@ class CoreTest {
         assertEquals(emptyList<String>(), rest(7 * 60))
     }
 
+    @Test fun theDayBarFollowsAnEventPastMidnight() {
+        fun hours(e: CalEvent, d: LocalDate) = (0..23).filter { DayBarLogic.fills(e, d, it) }
+        val night = CalEvent("n", "夜勤", day, 22 * 60, 6 * 60, endDate = day.plusDays(1))
+        assertEquals(emptyList<Int>(), hours(night, day.minusDays(1)))
+        assertEquals(listOf(22, 23), hours(night, day))
+        assertEquals((0..5).toList(), hours(night, day.plusDays(1)))
+        assertEquals(emptyList<Int>(), hours(night, day.plusDays(2)))
+        // Ending exactly at midnight leaves the next day free.
+        val late = CalEvent("l", "映画", day, 22 * 60, 0, endDate = day.plusDays(1))
+        assertEquals(emptyList<Int>(), hours(late, day.plusDays(1)))
+        val long = CalEvent("t", "出張", day, 9 * 60, 18 * 60, endDate = day.plusDays(2))
+        assertEquals((9..23).toList(), hours(long, day))
+        assertEquals((0..23).toList(), hours(long, day.plusDays(1)))
+        assertEquals((0..17).toList(), hours(long, day.plusDays(2)))
+        assertEquals(listOf(10, 11), hours(CalEvent("m", "会議", day, 10 * 60 + 30, 11 * 60 + 30), day))
+        assertEquals(emptyList<Int>(), hours(CalEvent("a", "旅行", day, null, null, endDate = day.plusDays(1)), day))
+    }
+
     @Test fun cellContentNamesOnlyMax2WithOverflow() {
         val events = listOf(
             CalEvent("1", "乗馬", day, 10 * 60, 11 * 60),
