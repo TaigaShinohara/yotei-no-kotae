@@ -1301,13 +1301,10 @@ class MainActivity : Activity() {
     private fun buildDayBar(): LinearLayout {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val dayEvents = core.eventsOn(selectedDate).filter { eventVisible(it) }
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; tag = "day_bar" }
         for (h in 0 until 24) {
             val seg = View(this)
-            val ev = dayEvents.firstOrNull { e ->
-                !e.isAllDay && e.date == selectedDate &&
-                    (e.startMinutes ?: 0) < (h + 1) * 60 && h * 60 < (e.endMinutes ?: ((e.startMinutes ?: 0) + 60))
-            }
+            val ev = dayEvents.firstOrNull { DayBarLogic.fills(it, selectedDate, h) }
             val color = if (ev == null) separator else eventColor(ev)
             seg.background = flat(color, 2)
             bar.addView(seg, LinearLayout.LayoutParams(0, dp(4), 1f).apply { setMargins(dp(1), 0, dp(1), 0) })

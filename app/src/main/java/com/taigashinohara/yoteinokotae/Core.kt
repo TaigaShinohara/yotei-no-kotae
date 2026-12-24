@@ -357,6 +357,20 @@ object CellLogic {
     }
 }
 
+/** Which hours of one day an event fills on the 24h bar. */
+object DayBarLogic {
+    /** True when [e] takes some of the hour from [hour] on [day]. An
+     * event past midnight fills its first day to the end and its last
+     * day from the start. All-day events have no hours to fill. */
+    fun fills(e: CalEvent, day: LocalDate, hour: Int): Boolean {
+        if (e.isAllDay || day.isBefore(e.date) || day.isAfter(e.endDate)) return false
+        val start = e.startMinutes!!
+        val from = if (e.date.isBefore(day)) 0 else start
+        val to = if (e.endDate.isAfter(day)) 24 * 60 else e.endMinutes ?: (start + 60)
+        return from < (hour + 1) * 60 && hour * 60 < to
+    }
+}
+
 /** What the glance widget says about an event on one day. */
 object GlanceLogic {
     /** The time part, true for [day] even when the event began earlier. */
