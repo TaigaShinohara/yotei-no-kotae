@@ -30,6 +30,15 @@ Google カレンダーとの双方向同期は開発中です（docs/GOOGLE_SYNC
 
 現行 v0.18.4（versionCode 25）
 
+## 署名
+
+debug・releaseとも、このアプリ専用の鍵で署名します。鍵は `.local/` に置き、Gitには入れません。
+
+- 1Passwordの項目：`yotei-no-kotae / Android署名 / 現役`
+- 証明書SHA-256：`8990faa14a1022c73138b81acfafcd243e7887e2731f0cb34830206b67709c23`（ビルド時に照合）
+- 鍵がない環境では、debugは既定のdebug鍵で署名し、releaseは未署名のままにします。
+- 2026-12-24に新しく作った鍵です。以前の配布版の鍵（SHA-256 c483c2c2…c139）は所在がわからず、その版には上書き更新できません。
+
 ## ライセンス
 
 MIT License

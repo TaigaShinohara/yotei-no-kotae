@@ -1,3 +1,5 @@
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -6,19 +8,29 @@ plugins {
     id("io.github.takahirom.roborazzi")
 }
 
-// Persistent signing key in the project's .local/ (never the default debug
-// keystore, which is regenerated when the build machine is replaced).
+// The app's own signing key lives in .local/ (never in Git) and is kept in
+// 1Password as "yotei-no-kotae / Android署名 / 現役". Its certificate must match
+// the fingerprint below, or the build stops.
+// Without the key (a fresh checkout), debug and the tests still work with the
+// default debug key; release is left unsigned, so it is never signed by another key.
+val keystoreFile = rootProject.file(".local/yotei-no-kotae.keystore")
 val signingPropsFile = rootProject.file(".local/signing.properties")
 val signingProps = Properties().apply {
-    if (signingPropsFile.exists()) signingPropsFile.inputStream().use { load(it) }
+    if (signingPropsFile.isFile) signingPropsFile.inputStream().use { load(it) }
 }
-val hasPersistentSigning = signingPropsFile.exists() &&
-    rootProject.file(".local/yoteinokotae.keystore").exists()
-
-// The project's persistent key lives in .local/ and is never created here.
-// When it is absent (a fresh checkout, CI, a review machine), debug and
-// release fall back to the Android Gradle Plugin's default debug signing.
-// When the key is present, both build types keep using it, unchanged.
+val hasPersistentSigning = keystoreFile.isFile && signingPropsFile.isFile
+if (hasPersistentSigning) {
+    val expectedCertSha256 = "8990faa14a1022c73138b81acfafcd243e7887e2731f0cb34830206b67709c23"
+    val actualCertSha256 = KeyStore.getInstance("PKCS12").run {
+        keystoreFile.inputStream().use { load(it, signingProps.getProperty("storePassword").toCharArray()) }
+        val cert = getCertificate(signingProps.getProperty("keyAlias"))
+            ?: throw GradleException("Refusing to build: signing key alias not found.")
+        MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
+    }
+    if (actualCertSha256 != expectedCertSha256) {
+        throw GradleException("Refusing to build: signing certificate is $actualCertSha256, expected $expectedCertSha256.")
+    }
+}
 
 android {
     namespace = "com.taigashinohara.yoteinokotae"
@@ -36,7 +48,7 @@ android {
     signingConfigs {
         if (hasPersistentSigning) {
             create("persistent") {
-                storeFile = rootProject.file(".local/yoteinokotae.keystore")
+                storeFile = keystoreFile
                 storePassword = signingProps.getProperty("storePassword")
                 keyAlias = signingProps.getProperty("keyAlias")
                 keyPassword = signingProps.getProperty("keyPassword")
@@ -60,7 +72,7 @@ android {
             signingConfig = if (hasPersistentSigning) {
                 signingConfigs.getByName("persistent")
             } else {
-                signingConfigs.getByName("debug")
+                null
             }
         }
     }
