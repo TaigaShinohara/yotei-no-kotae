@@ -400,6 +400,50 @@ class MainActivityTest {
         assertTrue("the title previews the next month", texts.any { it == "${next.monthValue}月" })
     }
 
+    private fun byLabel(root: View, label: String): View? {
+        if (root.contentDescription?.toString() == label) return root
+        if (root is ViewGroup) for (i in 0 until root.childCount) byLabel(root.getChildAt(i), label)?.let { return it }
+        return null
+    }
+
+    @Test fun theDayBelowFollowsTheMonthAbove() {
+        val zone = java.time.ZoneId.systemDefault()
+        MainActivity.wallClock = java.time.Clock.fixed(
+            LocalDate.of(2026, 12, 15).atTime(14, 0).atZone(zone).toInstant(), zone)
+        val activity = launch()
+        val decor = activity.window.decorView
+        fun settle() = repeat(150) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16)) }
+        fun title() = (findByTag(decor, "timeline_title") as TextView).text.toString()
+        fun marked(day: String) = (findByTag(centreGrid(decor), "cell_$day") as ViewGroup)
+            .findViewWithTag<View>("selection_underline") != null
+        ensureLaidOut(decor)
+        assertTrue(title(), title().startsWith("12月15日"))
+
+        // Another month opens on its first day, marked in the grid.
+        byLabel(decor, "次の月")!!.performClick(); settle(); ensureLaidOut(decor)
+        assertTrue(title(), title().startsWith("2027年1月1日"))
+        assertTrue(marked("2027-01-01"))
+        // "+" adds to the month being looked at.
+        byLabel(decor, "予定を追加")!!.performClick(); settle()
+        val texts = mutableListOf<String>()
+        allText(decor, texts)
+        assertTrue("$texts", texts.any { it.startsWith("2027年1月1日") })
+        activity.showHome(); settle(); ensureLaidOut(decor)
+
+        // The current month opens on today.
+        byLabel(decor, "前の月")!!.performClick(); settle(); ensureLaidOut(decor)
+        assertTrue(title(), title().startsWith("12月15日"))
+
+        // A day tapped at the month's edge stays the picked day.
+        findByTag(centreGrid(decor), "cell_2027-01-02")!!.performClick(); settle(); ensureLaidOut(decor)
+        assertTrue(title(), title().startsWith("2027年1月2日"))
+
+        // From the year view as well.
+        activity.showYear(2027); settle()
+        byLabel(decor, "3月を開く")!!.performClick(); settle(); ensureLaidOut(decor)
+        assertTrue(title(), title().startsWith("2027年3月1日"))
+    }
+
     @Test fun recreationRestoresTheEditorDraft() {
         // TRANS-03: text typed into the editor survives a recreation.
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
