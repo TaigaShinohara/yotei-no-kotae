@@ -198,6 +198,42 @@ class BeginnerFlowTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun whoseEventIsOnePressOnTheShortForm() {
+        val activity = launch()
+        val day = LocalDate.now()
+        activity.showEditor(null, day)
+        shadowOf(Looper.getMainLooper()).idle()
+        fun selected(label: String) = findButton(activity.window.decorView, "● $label")!!.isSelected
+        assertTrue(selected("自分"))
+        click(activity, "● 2人")
+        assertTrue(selected("2人"))
+        assertFalse(selected("自分"))
+        findField(activity.window.decorView)!!.setText("映画")
+        click(activity, "保存する")
+        val saved = activity.core.eventsOn(day).single { it.title == "映画" }
+        assertEquals(Owner.COUPLE, saved.owner)
+        // Opening it again shows the choice, still on the short form.
+        activity.showEditor(saved, day)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(selected("2人"))
+        assertNotNull(findButton(activity.window.decorView, "くわしく（繰り返し・通知・場所）"))
+    }
+
+    private fun findField(root: View): android.widget.EditText? {
+        if (root is android.widget.EditText) return root
+        if (root is ViewGroup) for (i in 0 until root.childCount) findField(root.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    private fun assertOwnerChipsReadable(activity: MainActivity) {
+        for (label in listOf("● 自分", "● 2人", "● その他")) {
+            assertFullyReadable(activity, label)
+            assertEquals("$label is cut off", 0, findButton(activity.window.decorView, label)!!.layout.getEllipsisCount(0))
+        }
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi", fontScale = 1.3f)
     fun largeTextKeepsTimeChipsOnOneLine() {
         val activity = launch()
@@ -205,6 +241,7 @@ class BeginnerFlowTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertFullyReadable(activity, "18:00")
         assertFullyReadable(activity, "9:00")
+        assertOwnerChipsReadable(activity)
         val toggle = findButton(activity.window.decorView, "くわしく（繰り返し・通知・場所）")
         assertNotNull(toggle)
         val layout = toggle!!.layout

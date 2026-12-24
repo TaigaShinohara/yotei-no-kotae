@@ -2270,6 +2270,33 @@ class MainActivity : Activity() {
         column.addView(titleInput, LinearLayout.LayoutParams(-1, -2))
         column.addView(View(this).apply { setBackgroundColor(dark) }, LinearLayout.LayoutParams(-1, dp(2)))
 
+        // Whose event it is gives the month its colours, so it is asked
+        // up front: seen at a glance, changed with one press.
+        var owner = draft?.owner ?: existing?.owner ?: Owner.SELF
+        val owners = listOf(
+            Triple(Owner.SELF, "自分", purple), Triple(Owner.COUPLE, "2人", pink), Triple(Owner.OTHER, "その他", dotOther)
+        )
+        var paintOwners: () -> Unit = {}
+        val ownerButtons = owners.map { (o, label, dotColor) ->
+            crowdChip(label) { owner = o; paintOwners() }.apply {
+                // The owner colour is only a small dot in the chip (YOHAKU-07).
+                text = android.text.SpannableString("● $label").apply {
+                    setSpan(android.text.style.ForegroundColorSpan(dotColor), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(android.text.style.RelativeSizeSpan(0.6f), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                contentDescription = "だれの予定、$label"
+            }
+        }
+        paintOwners = { ownerButtons.forEachIndexed { i, b -> paintChoice(b, owners[i].first == owner) } }
+        paintOwners()
+        val ownerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(text("だれの", 15f, dark), LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(16) })
+        }
+        addCrowdRow(ownerRow, ownerButtons)
+        column.addView(ownerRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+
         var date = draft?.date ?: existing?.date ?: initialDate
         // The monthly-ordinal label (GAP-19) follows the picked date;
         // the hook is wired once that section exists.
@@ -2292,7 +2319,7 @@ class MainActivity : Activity() {
                 moveTo(LocalDate.of(y, m + 1, d))
             }, date.year, date.monthValue - 1, date.dayOfMonth).show()
         }
-        column.addView(dateRow.view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        column.addView(dateRow.view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
 
         lateinit var endDateRow: ValueRow
         endDateRow = valueRow("終わる日", "") {
@@ -2382,7 +2409,7 @@ class MainActivity : Activity() {
         }
         paintTimes()
 
-        // Short form: name, day, time, save. Repeat, reminders, place
+        // Short form: name, whose, day, time, save. Repeat, reminders, place
         // and the rest stay behind one control until asked for.
         val advanced = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2434,46 +2461,6 @@ class MainActivity : Activity() {
             quickRow.addView(quickBtn, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, 0, 0) })
             advanced.addView(quickRow, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, 0) })
         }
-
-        var owner = draft?.owner ?: existing?.owner ?: Owner.SELF
-        advanced.addView(sectionLabel("だれの予定").apply { setPadding(0, dp(24), 0, dp(6)) })
-        advanced.addView(text("色の目印です。「2人」は、ふたりの予定です。", 12f, grayText).apply { setPadding(0, 0, 0, dp(8)) })
-        val ownerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val ownerButtons = mutableListOf<Button>()
-        fun paintOwners() {
-            ownerButtons.forEachIndexed { i, b ->
-                val o = listOf(Owner.SELF, Owner.COUPLE, Owner.OTHER)[i]
-                val selected = o == owner
-                // Selected is the accent fill for every owner (YOHAKU-07);
-                // the owner colour survives only as a small dot inside
-                // the chip (a scaled-down ● glyph in the owner colour).
-                paintChoice(b, selected)
-                val label = listOf("自分", "2人", "その他")[i]
-                val dotColor = when (o) {
-                    Owner.SELF -> purple; Owner.COUPLE -> pink; Owner.OTHER -> dotOther
-                }
-                val span = android.text.SpannableString("● $label")
-                span.setSpan(android.text.style.ForegroundColorSpan(dotColor), 0, 1,
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                span.setSpan(android.text.style.RelativeSizeSpan(0.6f), 0, 1,
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                b.text = span
-            }
-        }
-        listOf(Owner.SELF to "自分", Owner.COUPLE to "2人", Owner.OTHER to "その他").forEach { (o, label) ->
-            val b = Button(this).apply {
-                text = label
-                isAllCaps = false
-                stateListAnimator = null
-                elevation = 0f
-                addPressFeedback(this)
-                setOnClickListener { owner = o; paintOwners() }
-            }
-            ownerButtons.add(b)
-            ownerRow.addView(b, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(8), 0) })
-        }
-        paintOwners()
-        advanced.addView(ownerRow)
 
         // Calendar (GAP-11) and colour (GAP-04): which named calendar
         // the event belongs to, and an optional colour of its own.
@@ -2903,7 +2890,7 @@ class MainActivity : Activity() {
             advanced.addView(templateRow)
         }
 
-        val needsAdvanced = endDate != date || owner != Owner.SELF ||
+        val needsAdvanced = endDate != date ||
             selectedCalendarId != null || selectedColorKey != null ||
             repeat != Repeat.NONE || reminders.isNotEmpty() ||
             locationInput.text.isNotBlank() || memoInput.text.isNotBlank() ||
