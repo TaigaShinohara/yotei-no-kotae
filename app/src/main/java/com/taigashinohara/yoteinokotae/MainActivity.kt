@@ -145,16 +145,11 @@ class MainActivity : Activity() {
      * the palette repaint needs a rebuild (TRANS-03). */
     private var lastNightMask = -1
     // Home pieces kept for live updates: the month title preview while
-    // pager-dragging (TRANS-10) and the sheet scroll position across
-    // month settles (TRANS-11) and size changes (TRANS-04).
+    // pager-dragging (TRANS-10).
     private var homeTitleView: TextView? = null
     private var homeYearView: TextView? = null
     private var pagerPreviewShift = 0
-    private var homeScrollView: ScrollView? = null
     private var settingsScroll: ScrollView? = null
-    private var dragScrollCapture: Pair<LocalDate, Int>? = null
-    private var settleScrollRestore: Pair<LocalDate, Int>? = null
-    private var pendingSheetScroll: Pair<LocalDate, Int>? = null
 
     // Month pager state (v0.9.0, vertical since v0.11.0,
     // docs/MOTION.md). The pager shows three pages (prev / current /
@@ -1346,8 +1341,17 @@ class MainActivity : Activity() {
 
     // ---------- Screen 1: month home ----------
 
+    /** The day a month opens on when none of its days was picked. */
+    private fun openingDay(month: YearMonth): LocalDate {
+        val today = LocalDate.now(wallClock)
+        return if (YearMonth.from(today) == month) today else month.atDay(1)
+    }
+
     fun showHome(anim: ScreenAnim = ScreenAnim.NONE) {
         onHome = true
+        // The day below always belongs to the month above, so "+" adds
+        // to the month being looked at.
+        if (YearMonth.from(selectedDate) != displayedMonth) selectedDate = openingDay(displayedMonth)
         // Home is the root of the back stack (TRANS-01): arriving by
         // navigation resets it; arriving via Back just replaces.
         if (restoringNav) nav.replace(ScreenState.Home) else nav.reset()
@@ -1367,9 +1371,6 @@ class MainActivity : Activity() {
         homeTitleView = null
         homeYearView = null
         pagerPreviewShift = 0
-        homeScrollView = null
-        dragScrollCapture = null
-        settleScrollRestore = null
         val root = rootFrame(groupedBg, anim)
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(column, FrameLayout.LayoutParams(-1, -1))
@@ -1381,7 +1382,7 @@ class MainActivity : Activity() {
                 val prevDate = selectedDate
                 selectedDate = LocalDate.now(wallClock)
                 if (YearMonth.now(wallClock) == displayedMonth) refreshHomeSelection(prevDate)
-                else goToMonth(YearMonth.now(wallClock), selectionChanged = prevDate != selectedDate)
+                else goToMonth(YearMonth.now(wallClock))
             },
             onStep = { goToMonth(displayedMonth.plusMonths(it.toLong())) }
         )
@@ -1512,7 +1513,6 @@ class MainActivity : Activity() {
         }) else body.addView(sheet, LinearLayout.LayoutParams(dayWidth - dp(12), -1).apply {
             setMargins(0, 0, dp(12), -sheetOverhang)
         })
-        homeScrollView = timelineScroll
         // Rotation, split screen and larger fonts change what is left
         // for the month (TRANS-04): re-measure and redraw the cells for
         // the new height, so names are counted against the real space.
@@ -1531,15 +1531,6 @@ class MainActivity : Activity() {
                 fillMonthPages(pages, height)
             }
         }
-        // Month settle with an unchanged selection restores the
-        // sheet's scroll position (TRANS-11); a changed selection
-        // starts at the top, as before.
-        val pendingScroll = pendingSheetScroll
-        pendingSheetScroll = null
-        if (pendingScroll != null && pendingScroll.first == selectedDate && pendingScroll.second > 0) {
-            timelineScroll.post { timelineScroll.scrollTo(0, pendingScroll.second) }
-        }
-
         // Undo bar (after delete; the stack keeps every delete undoable
         // within the window, newest first — UX2-15). Entries whose
         // window already closed while the user was elsewhere are
@@ -1838,7 +1829,7 @@ class MainActivity : Activity() {
                 val prevDate = selectedDate
                 selectedDate = day
                 val tappedMonth = YearMonth.from(day)
-                if (tappedMonth != displayedMonth) goToMonth(tappedMonth, selectionChanged = true)
+                if (tappedMonth != displayedMonth) goToMonth(tappedMonth)
                 else refreshHomeSelection(prevDate)
             }
         }
@@ -1967,25 +1958,18 @@ class MainActivity : Activity() {
     /**
      * Programmatic month move (today button, month jump, spill-day
      * tap): an adjacent month rides the pager spring; a far month
-     * cross-fades (MOTION.md). selectedDate is the caller's business,
-     * exactly as before. When the caller did not just change the
-     * selection, the sheet's scroll position is carried across the
-     * rebuild (TRANS-11); a changed selection starts at the top.
+     * cross-fades (MOTION.md). A caller that wants a certain day sets
+     * selectedDate first; otherwise the month opens on [openingDay].
      */
-    private fun goToMonth(target: YearMonth, selectionChanged: Boolean = false) {
+    private fun goToMonth(target: YearMonth) {
         val diff = (target.year * 12 + target.monthValue) -
             (displayedMonth.year * 12 + displayedMonth.monthValue)
         when {
             diff == 0 -> return
             (diff == 1 || diff == -1) && pagerTrack != null && pagerSize > 0 -> {
-                settleScrollRestore = if (selectionChanged) null
-                    else selectedDate to (homeScrollView?.scrollY ?: 0)
                 startPagerSpringTo(-pagerSize - diff * pagerSize.toFloat())
             }
             else -> {
-                if (!selectionChanged) {
-                    pendingSheetScroll = selectedDate to (homeScrollView?.scrollY ?: 0)
-                }
                 displayedMonth = target
                 showHome(ScreenAnim.FADE)
             }
@@ -2036,12 +2020,14 @@ class MainActivity : Activity() {
         if (pagerSize <= 0) return
         val shift = Math.round((pagerSpring.target + pagerSize) / pagerSize.toFloat()).toInt()
         if (shift != 0) {
-            // The rebuild restores the sheet scroll captured when
-            // this settle began (TRANS-11).
-            pendingSheetScroll = settleScrollRestore
-            settleScrollRestore = null
             displayedMonth = displayedMonth.minusMonths(shift.toLong())
             showHome()
+            // The month is already in place; only the day below is new.
+            if (!Motion.reducedMotion(this)) sheetBodyView?.let {
+                it.alpha = 0f
+                it.animate().alpha(1f).setDuration(MotionTokens.FAST_MS)
+                    .setInterpolator(MotionTokens.EASE_OUT).start()
+            }
         } else {
             // Settled back home: the title preview returns too.
             updateTitlePreview(0f)
@@ -2078,10 +2064,6 @@ class MainActivity : Activity() {
         }
         pagerTrack?.let { pagerSpring.value = it.translationY }
         pagerDragging = true
-        // A drag never changes the selection, so the sheet scroll
-        // captured now is what a month-changing settle restores
-        // (TRANS-11).
-        dragScrollCapture = selectedDate to (homeScrollView?.scrollY ?: 0)
     }
 
     private fun pagerDragTo(translationY: Float) {
@@ -2095,7 +2077,6 @@ class MainActivity : Activity() {
     private fun pagerRelease(velocityY: Float) {
         pagerDragging = false
         val track = pagerTrack ?: return
-        settleScrollRestore = dragScrollCapture
         val offset = track.translationY + pagerSize
         val shift = PagerLogic.settleShift(offset, velocityY, pagerSize)
         pagerSpring.velocity = velocityY
