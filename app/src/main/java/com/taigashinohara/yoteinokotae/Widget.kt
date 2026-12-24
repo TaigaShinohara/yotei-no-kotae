@@ -65,26 +65,21 @@ class YoteiWidgetProvider : AppWidgetProvider() {
                     Owner.COUPLE -> tok.DotPair
                     Owner.OTHER -> tok.DotOther
                 })
-                val timeLabel = if (next.isAllDay) "終日" else formatMinutes(next.startMinutes!!)
-                val dateLabel = if (next.date == today) "今日" else "${next.date.monthValue}/${next.date.dayOfMonth}"
+                val shownDay = maxOf(next.date, today)
+                val timeLabel = GlanceLogic.timeOn(next, shownDay)
+                val dateLabel = if (shownDay == today) "今日" else "${shownDay.monthValue}/${shownDay.dayOfMonth}"
                 val until = if (next.date == today && !next.isAllDay) {
                     val diff = next.startMinutes!! - nowMinutes
                     if (diff >= 60) "（あと${diff / 60}時間${if (diff % 60 > 0) "${diff % 60}分" else ""}）"
                     else if (diff > 0) "（あと${diff}分）" else ""
                 } else ""
                 views.setTextViewText(R.id.widget_next, "$dateLabel $timeLabel ${next.title}$until")
-                val remaining = core.eventsOn(today)
-                    .filter { visible(it) }
-                    .filter { it.id != next.id }
-                    .filter { it.isAllDay || (it.startMinutes ?: 0) >= nowMinutes }
-                    .sortedBy { it.startMinutes ?: 0 }
+                val remaining = GlanceLogic
+                    .remaining(core.eventsOn(today).filter { visible(it) }, next, today, nowMinutes)
                     .take(3)
                 views.setTextViewText(
                     R.id.widget_today,
-                    remaining.joinToString("\n") { e ->
-                        val t = if (e.isAllDay) "終日" else formatMinutes(e.startMinutes!!)
-                        "$t ${e.title}"
-                    }
+                    remaining.joinToString("\n") { e -> "${GlanceLogic.timeOn(e, today)} ${e.title}" }
                 )
             }
 
@@ -94,7 +89,7 @@ class YoteiWidgetProvider : AppWidgetProvider() {
             val openTarget = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
-            if (next != null) openTarget.putExtra(MainActivity.EXTRA_FOCUS_DATE, next.date.toEpochDay())
+            if (next != null) openTarget.putExtra(MainActivity.EXTRA_FOCUS_DATE, maxOf(next.date, today).toEpochDay())
             val openIntent = PendingIntent.getActivity(
                 context, 0,
                 openTarget,

@@ -28,7 +28,7 @@ Google カレンダーとの双方向同期は開発中です（docs/GOOGLE_SYNC
 
 ## バージョン
 
-現行 v0.17.1（versionCode 19）
+現行 v0.17.2（versionCode 20）
 
 ## ライセンス
 
