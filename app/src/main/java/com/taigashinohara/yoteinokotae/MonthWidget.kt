@@ -18,7 +18,7 @@ import java.time.YearMonth
  * Month mini widget (GAP-13): the current month with names, in the
  * app's own language (v0.15.0) — today in ink, each day's first event
  * as a name on a pale strip, a trip as one strip across its days, and
- * "+N" for the rest. RemoteViews cannot host a real grid, so the
+ * a thin line for each of the rest, and "+N". RemoteViews cannot host a real grid, so the
  * month is drawn into a bitmap with the yohaku tokens (the same
  * values the app and the glance widget use). Tapping opens the app
  * on the month home. Real-device rendering is unverified — it sits
@@ -79,13 +79,13 @@ class MonthWidgetProvider : AppWidgetProvider() {
             val weeks = ((startOf(monthEnd).toEpochDay() - gridStart.toEpochDay()) / 7 + 1).toInt()
             val occurrences = core.eventsBetween(monthStart, monthEnd).filter { visible(it) }
             val byDay = AgendaLogic.group(occurrences, monthStart, monthEnd).toMap()
-            fun stripColor(e: CalEvent): Int = BandColor.of(
+            fun eventColor(e: CalEvent): Int =
                 EventPalette.resolveKey(e, book)?.let { EventPalette.argb(it, night) } ?: when (e.owner) {
                     Owner.SELF -> tok.DotSelf
                     Owner.COUPLE -> tok.DotPair
                     Owner.OTHER -> tok.DotOther
-                }, night
-            )
+                }
+            fun stripColor(e: CalEvent): Int = BandColor.of(eventColor(e), night)
             val boldTypeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             // Title: the same big quiet month title as the app header.
@@ -166,10 +166,25 @@ class MonthWidgetProvider : AppWidgetProvider() {
                     canvas.drawText(day.dayOfMonth.toString(), cx, cy + 4.3f * density, paint)
                     val events = CellLogic.sortedForCell(byDay[day].orEmpty())
                     var shown = 1
+                    var named: CalEvent? = bands.firstOrNull { c in it.startCol..it.endCol }?.event
                     if (bands.none { c in it.startCol..it.endCol }) {
                         val first = events.firstOrNull { !it.isMultiDay }
+                        named = first
                         if (first != null) strip(first, colW * c, colW * (c + 1), top + stripTop, true, true)
                         else shown = 0
+                    }
+                    val linesTop = top + stripTop + stripH + 2f * density
+                    val line = RestLines.LINE_DP * density
+                    val pitch = line + RestLines.GAP_DP * density
+                    val rest = events.filter { it.id != named?.id || it.date != named?.date }
+                    val room = (top + weekH - linesTop).toInt()
+                    val fits = RestLines.fit(room, rest.size, line.toInt(), (pitch - line).toInt())
+                    rest.take(fits).forEachIndexed { i, e ->
+                        paint.color = BandColor.line(eventColor(e), night)
+                        val y = linesTop + i * pitch
+                        canvas.drawRoundRect(
+                            colW * c + inset, y, colW * (c + 1) - inset, y + line, density, density, paint
+                        )
                     }
                     if (events.size > shown) {
                         paint.color = tok.TextSecondary

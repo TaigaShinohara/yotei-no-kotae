@@ -320,8 +320,37 @@ class MainActivityTest {
             val strips = events.size - names.size - more
             assertTrue("$day: ${names.size} names, +$more of ${events.size}",
                 strips in 0..events.count { it.isMultiDay } && names.size + strips <= 2)
+            val lines = restLines(cell)
+            assertTrue("$day: ${lines.size} lines for +$more", lines.size <= more)
+            for (l in lines) assertTrue("$day: line ends at ${l.bottom} of ${cell.height}", l.bottom <= cell.height)
         }
     }
+
+    private fun restLines(cell: ViewGroup): List<View> =
+        (0 until cell.childCount).map { cell.getChildAt(it) }.filter { it.tag == "rest_line" }
+
+    private fun assertBusyDaysLookHeavier() {
+        val activity = launch()
+        val day = LocalDate.now(MainActivity.wallClock).withDayOfMonth(10)
+        val counts = listOf(2, 3, 7)
+        counts.forEachIndexed { i, n ->
+            for (k in 0 until n) activity.core.create(
+                if (k == 0) "定例ミーティング" else "予定$k", day.plusDays(i.toLong()), 540 + k * 60, 600 + k * 60
+            )
+        }
+        activity.showHome()
+        shadowOf(Looper.getMainLooper()).idle()
+        val decor = activity.window.decorView
+        ensureLaidOut(decor)
+        val grid = centreGrid(decor)
+        val lines = counts.indices.map { restLines(findByTag(grid, "cell_${day.plusDays(it.toLong())}") as ViewGroup).size }
+        assertTrue("lines for 2, 3, 7 events: $lines", lines[1] >= 1 && lines[2] >= lines[1] + 2)
+    }
+
+    @Test fun busyDaysLookHeavierThanLightOnes() = assertBusyDaysLookHeavier()
+
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h640dp-xhdpi")
+    fun busyDaysLookHeavierOnALowScreen() = assertBusyDaysLookHeavier()
 
     @Suppress("DEPRECATION")
     @Test fun viewTabsReplaceEachOtherAndBackReturnsToTheMonth() {

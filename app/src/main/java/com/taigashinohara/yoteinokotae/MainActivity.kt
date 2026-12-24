@@ -1602,10 +1602,10 @@ class MainActivity : Activity() {
 
     /** Month height out of what the header leaves: the day sheet keeps
      * its date, bar and first row, and the month takes the rest up to
-     * the size its names were designed for. */
+     * the size two names and the lines under them need. */
     private fun homeGridHeight(available: Int): Int {
         if (sideDayWidth() > 0) return available.coerceIn(dp(120), dp(384))
-        val height = (available - dp(MIN_SHEET)).coerceAtMost(dp(384))
+        val height = (available - dp(MIN_SHEET)).coerceAtMost(dp(MAX_MONTH))
         return if (height >= dp(200)) height else (available - dp(120)).coerceIn(dp(120), dp(200))
     }
 
@@ -1655,6 +1655,12 @@ class MainActivity : Activity() {
         return byDay
     }
 
+    private class PlacedName(val event: CalEvent, val top: Int, val height: Int)
+
+    /** One day's names, where they end, how many events are left
+     * without one, and how many of those get a line. */
+    private class CellPlan(val names: List<PlacedName>, val bottom: Int, val rest: Int, val lines: Int)
+
     private fun buildGrid(
         month: YearMonth,
         byDay: Map<LocalDate, List<CalEvent>>,
@@ -1683,6 +1689,8 @@ class MainActivity : Activity() {
         val twoLines = (dp(28) * nameScale).toInt()
         val gap = dp(2)
         val slot = oneLine + gap
+        val restLine = dp(RestLines.LINE_DP)
+        val restGap = dp(RestLines.GAP_DP)
 
         repeat(weeks) { weekIndex ->
             val weekStart = startDate.plusDays(weekIndex * 7L)
@@ -1712,32 +1720,52 @@ class MainActivity : Activity() {
                         day, YearMonth.from(day) == month, day == today, holidays[col],
                         CellLogic.sortedForCell(byDay[day].orEmpty()),
                         bands.filter { col in it.startCol..it.endCol }
-                    ) { cell, singles, shownBands ->
+                    ) { cell, dayEvents, shownBands ->
                         // Names under the date: free lanes first, then the
                         // space below the strips. A long name may take two
-                        // lines; the count of what does not fit is "+N".
-                        var shown = shownBands.size
-                        val queue = ArrayDeque(singles)
+                        // lines. What finds no room for its name is a thin
+                        // line below the names, and counted in "+N".
+                        val singles = dayEvents.filter { !it.isMultiDay }
                         val lanesUsed = shownBands.maxOfOrNull { it.lane + 1 } ?: 0
-                        fun place(ev: CalEvent, y: Int, height: Int) {
-                            cell.addView(nameBand(ev, nameDp, !day.isBefore(today)).apply {
-                                maxLines = if (height == twoLines) 2 else 1
-                            }, FrameLayout.LayoutParams(-1, height).apply {
-                                setMargins(dp(1), y, dp(1), 0)
+                        fun plan(wrap: Boolean): CellPlan {
+                            val names = mutableListOf<PlacedName>()
+                            val queue = ArrayDeque(singles)
+                            if (lanesUsed > shownBands.size && queue.isNotEmpty()) {
+                                names.add(PlacedName(queue.removeFirst(), bandTop, oneLine))
+                            }
+                            var y = if (lanesUsed == 0) contentTop(col) else bandTop + lanesUsed * slot
+                            while (shownBands.size + names.size < BandLogic.MAX_PER_DAY && queue.isNotEmpty()) {
+                                val long = wrap && namePaint.measureText(queue.first().title) > nameWidth
+                                val height = if (long && y + twoLines <= rowHeight) twoLines else oneLine
+                                if (y + height > rowHeight) break
+                                names.add(PlacedName(queue.removeFirst(), y, height))
+                                y += height + gap
+                            }
+                            val rest = dayEvents.size - shownBands.size - names.size
+                            return CellPlan(names, y, rest, RestLines.fit(rowHeight - y, rest, restLine, restGap))
+                        }
+                        val roomy = plan(wrap = true)
+                        val wanted = minOf(roomy.rest, RestLines.ENOUGH)
+                        val chosen = if (roomy.lines >= wanted) roomy
+                            else plan(wrap = false).takeIf { it.lines >= minOf(it.rest, RestLines.ENOUGH) } ?: roomy
+                        for (n in chosen.names) {
+                            cell.addView(nameBand(n.event, nameDp, !day.isBefore(today)).apply {
+                                maxLines = if (n.height == twoLines) 2 else 1
+                            }, FrameLayout.LayoutParams(-1, n.height).apply {
+                                setMargins(dp(1), n.top, dp(1), 0)
                             })
-                            shown++
                         }
-                        if (lanesUsed > shownBands.size && queue.isNotEmpty()) {
-                            place(queue.removeFirst(), bandTop, oneLine)
-                        }
-                        var y = if (lanesUsed == 0) contentTop(col) else bandTop + lanesUsed * slot
-                        while (shown < BandLogic.MAX_PER_DAY && queue.isNotEmpty()) {
-                            val long = namePaint.measureText(queue.first().title) > nameWidth
-                            val height = if (long && y + twoLines <= rowHeight) twoLines else oneLine
-                            if (y + height > rowHeight) break
-                            place(queue.removeFirst(), y, height)
-                            y += height + gap
-                        }
+                        val named = (chosen.names.map { it.event } + shownBands.map { it.event })
+                            .map { it.id to it.date }.toSet()
+                        dayEvents.filter { (it.id to it.date) !in named }.take(chosen.lines)
+                            .forEachIndexed { i, ev ->
+                                cell.addView(View(this).apply {
+                                    tag = "rest_line"
+                                    background = flat(BandColor.line(eventColor(ev), night), 1)
+                                }, FrameLayout.LayoutParams(-1, restLine).apply {
+                                    setMargins(dp(1), chosen.bottom + i * (restLine + restGap), dp(1), 0)
+                                })
+                            }
                         holidays[col]?.let {
                             cell.addView(cellText(it, nameDp, sundayText).apply {
                                 maxLines = 1
@@ -1747,7 +1775,7 @@ class MainActivity : Activity() {
                                 setMargins(dp(2), dateHeight - dp(1), 0, 0)
                             })
                         }
-                        shown
+                        chosen.names.size + shownBands.size
                     },
                     LinearLayout.LayoutParams(0, -1, 1f)
                 )
@@ -1830,7 +1858,7 @@ class MainActivity : Activity() {
                 shape = GradientDrawable.OVAL; setColor(dark)
             }
         }, FrameLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(1) })
-        val shown = addNames(cell, events.filter { e -> !e.isMultiDay }, bands)
+        val shown = addNames(cell, events, bands)
         if (events.size > shown) {
             cell.addView(cellText("+${events.size - shown}", 10f, grayText).apply {
                 tag = "more_count"
@@ -4263,6 +4291,7 @@ class MainActivity : Activity() {
          * height; the real layout corrects it. */
         private const val HOME_CHROME = 150
         private const val MIN_SHEET = 176
+        private const val MAX_MONTH = 432
         private const val SEARCH_WAIT_MS = 150L
         internal const val PREF_ONBOARDING_VERSION = "onboarding_version"
         const val EXTRA_OPEN_ADD = "open_add"
