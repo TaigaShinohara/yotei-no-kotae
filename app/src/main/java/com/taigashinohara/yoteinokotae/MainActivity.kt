@@ -794,6 +794,26 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The clock, battery and navigation marks sit on the app's own
+     * ground: dark marks on the light one, light marks on the dark one.
+     * Set in code because a dark-mode flip keeps the activity alive. */
+    @Suppress("DEPRECATION")
+    private fun paintSystemBars(bg: Int) {
+        // Android 15 draws the app behind the bars and ignores these two.
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val marks = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (night) 0 else marks, marks)
+        } else {
+            val marks = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            val decor = window.decorView
+            decor.systemUiVisibility =
+                if (night) decor.systemUiVisibility and marks.inv() else decor.systemUiVisibility or marks
+        }
+    }
+
     private fun rootFrame(bg: Int, anim: ScreenAnim = ScreenAnim.NONE): FrameLayout {
         val root = FrameLayout(this)
         root.setBackgroundColor(bg)
@@ -810,6 +830,7 @@ class MainActivity : Activity() {
         cancelUndoExpiry()
         onboardingView = null
         setContentView(root)
+        paintSystemBars(bg)
         when (anim) {
             ScreenAnim.ENTER -> Motion.animateScreenIn(root, dp(MotionTokens.ENTER_SLIDE_DP).toFloat())
             ScreenAnim.BACK -> Motion.animateScreenIn(root, -dp(MotionTokens.ENTER_SLIDE_DP).toFloat())

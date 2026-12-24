@@ -220,6 +220,31 @@ class BeginnerFlowTest {
         assertNotNull(findButton(activity.window.decorView, "くわしく（繰り返し・通知・場所）"))
     }
 
+    private fun darkMarks(activity: MainActivity): Boolean {
+        val marks = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+        return activity.window.insetsController!!.systemBarsAppearance and marks != 0
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-notnight-xhdpi")
+    fun clockAndBatteryAreReadableOnBothGrounds() {
+        val activity = launch()
+        assertTrue(darkMarks(activity))
+        // A dark-mode flip keeps the activity: the marks follow it.
+        val config = android.content.res.Configuration(activity.resources.configuration)
+        fun flip(mode: Int) {
+            config.uiMode = (config.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+            @Suppress("DEPRECATION")
+            activity.resources.updateConfiguration(config, activity.resources.displayMetrics)
+            activity.onConfigurationChanged(config)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        flip(android.content.res.Configuration.UI_MODE_NIGHT_YES)
+        assertFalse(darkMarks(activity))
+        flip(android.content.res.Configuration.UI_MODE_NIGHT_NO)
+        assertTrue(darkMarks(activity))
+    }
+
     private fun openNew(activity: MainActivity, event: CalEvent? = null) {
         activity.showEditor(event, event?.date ?: LocalDate.now())
         shadowOf(Looper.getMainLooper()).idle()
