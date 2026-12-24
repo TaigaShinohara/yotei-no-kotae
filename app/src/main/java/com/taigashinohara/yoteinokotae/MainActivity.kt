@@ -2890,9 +2890,15 @@ class MainActivity : Activity() {
             advanced.addView(templateRow)
         }
 
+        // The person's own defaults are nothing new to look at: they keep
+        // the form short, and the folded row names the reminder instead.
+        val usualReminders = listOfNotNull(defaultRemind)
+        if (reminders.isNotEmpty() && reminders == usualReminders) {
+            advancedToggle.text = "くわしく（繰り返し・通知${remindLabelOf(reminders.first())}・場所）"
+        }
         val needsAdvanced = endDate != date ||
-            selectedCalendarId != null || selectedColorKey != null ||
-            repeat != Repeat.NONE || reminders.isNotEmpty() ||
+            (selectedCalendarId != null && selectedCalendarId != defaultCalendarId) || selectedColorKey != null ||
+            repeat != Repeat.NONE || (reminders.isNotEmpty() && reminders != usualReminders) ||
             locationInput.text.isNotBlank() || memoInput.text.isNotBlank() ||
             urlInput.text.isNotBlank()
         if (needsAdvanced) {

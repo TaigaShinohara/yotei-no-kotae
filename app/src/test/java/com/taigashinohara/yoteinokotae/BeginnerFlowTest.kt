@@ -220,6 +220,42 @@ class BeginnerFlowTest {
         assertNotNull(findButton(activity.window.decorView, "くわしく（繰り返し・通知・場所）"))
     }
 
+    private fun openNew(activity: MainActivity, event: CalEvent? = null) {
+        activity.showEditor(event, event?.date ?: LocalDate.now())
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi", fontScale = 1.3f)
+    fun aUsualReminderKeepsTheFormShort() {
+        val activity = launch()
+        val plain = "くわしく（繰り返し・通知・場所）"
+        val named = "くわしく（繰り返し・通知10分前・場所）"
+        val prefs = activity.getSharedPreferences("yotei_prefs", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putInt("default_remind", 10).apply()
+        openNew(activity)
+        val row = findButton(activity.window.decorView, named)
+        assertNotNull(row)
+        for (line in 0 until row!!.layout.lineCount) assertEquals(0, row.layout.getEllipsisCount(line))
+        // The reminder is on the saved event without having been opened.
+        findField(activity.window.decorView)!!.setText("会議")
+        click(activity, "保存する")
+        val saved = activity.core.eventsOn(LocalDate.now()).single { it.title == "会議" }
+        assertEquals(listOf(10), saved.reminders)
+        openNew(activity, saved)
+        assertNotNull(findButton(activity.window.decorView, named))
+        // A reminder that is not the usual one is still shown.
+        openNew(activity, saved.copy(reminders = listOf(60)))
+        assertNull(findButton(activity.window.decorView, plain))
+        assertNull(findButton(activity.window.decorView, named))
+        assertTrue(texts(activity).any { it == "1時間前" })
+        // The usual calendar keeps the form short too.
+        prefs.edit().remove("default_remind").putString("default_calendar", "work").apply()
+        activity.calendarBook.upsert(CalDef("work", "仕事", null))
+        openNew(activity)
+        assertNotNull(findButton(activity.window.decorView, plain))
+    }
+
     private fun findField(root: View): android.widget.EditText? {
         if (root is android.widget.EditText) return root
         if (root is ViewGroup) for (i in 0 until root.childCount) findField(root.getChildAt(i))?.let { return it }
