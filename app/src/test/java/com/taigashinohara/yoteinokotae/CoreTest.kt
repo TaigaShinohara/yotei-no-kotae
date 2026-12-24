@@ -55,6 +55,32 @@ class CoreTest {
         assertEquals(next.id, core.nextEvent(day, 10 * 60)?.id)
     }
 
+    @Test fun aTripGivesWayToTodaysEvents() {
+        val core = newCore()
+        val trip = core.create("温泉旅行", day.minusDays(1), null, null, endDate = day.plusDays(1))
+        val dinner = core.create("夕食", day, 18 * 60, 19 * 60)
+        core.create("歯医者", day.plusDays(1), 10 * 60, 11 * 60)
+        fun next(now: Int) = core.nextEvent(day, now)!!
+        assertEquals(dinner.id, next(9 * 60).id)
+        val rest = GlanceLogic.remaining(core.eventsOn(day), next(9 * 60), day, 9 * 60)
+        assertEquals(listOf("終日 温泉旅行"), rest.map { "${GlanceLogic.timeOn(it, day)} ${it.title}" })
+        // With nothing else left today, the trip itself, as today's.
+        assertEquals(trip.id, next(20 * 60).id)
+        assertEquals("終日", GlanceLogic.timeOn(next(20 * 60), day))
+    }
+
+    @Test fun aNightShiftSaysWhenItEnds() {
+        val core = newCore()
+        val night = core.create("夜勤", day.minusDays(1), 22 * 60, 6 * 60, endDate = day)
+        assertEquals(night.id, core.nextEvent(day, 60)?.id)
+        assertEquals("6:00まで", GlanceLogic.timeOn(night, day))
+        val meeting = core.create("会議", day, 10 * 60, 11 * 60)
+        assertEquals(meeting.id, core.nextEvent(day, 60)?.id)
+        fun rest(now: Int) = GlanceLogic.remaining(core.eventsOn(day), meeting, day, now).map { it.title }
+        assertEquals(listOf("夜勤"), rest(60))
+        assertEquals(emptyList<String>(), rest(7 * 60))
+    }
+
     @Test fun cellContentNamesOnlyMax2WithOverflow() {
         val events = listOf(
             CalEvent("1", "乗馬", day, 10 * 60, 11 * 60),

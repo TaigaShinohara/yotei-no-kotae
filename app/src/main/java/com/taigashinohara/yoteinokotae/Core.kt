@@ -357,6 +357,34 @@ object CellLogic {
     }
 }
 
+/** What the glance widget says about an event on one day. */
+object GlanceLogic {
+    /** The time part, true for [day] even when the event began earlier. */
+    fun timeOn(e: CalEvent, day: LocalDate): String {
+        val began = e.date.isBefore(day)
+        return when {
+            e.isAllDay || (began && e.endDate.isAfter(day)) -> "終日"
+            began -> "${formatMinutes(endOn(e))}まで"
+            else -> formatMinutes(e.startMinutes!!)
+        }
+    }
+
+    /** Today's events other than [next] that are still ahead or, when
+     * carried over from an earlier day, still going on. */
+    fun remaining(dayEvents: List<CalEvent>, next: CalEvent, today: LocalDate, nowMinutes: Int): List<CalEvent> =
+        dayEvents.filter { it.id != next.id || it.date != next.date }
+            .filter { e ->
+                when {
+                    e.isAllDay -> true
+                    e.date.isBefore(today) -> e.endDate.isAfter(today) || endOn(e) >= nowMinutes
+                    else -> e.startMinutes!! >= nowMinutes
+                }
+            }
+            .sortedBy { if (it.date.isBefore(today)) 0 else it.startMinutes ?: 0 }
+
+    private fun endOn(e: CalEvent): Int = e.endMinutes ?: ((e.startMinutes ?: 0) + 60)
+}
+
 fun formatMinutes(m: Int): String = "%d:%02d".format(m / 60, m % 60)
 
 /**
@@ -685,7 +713,9 @@ class CalendarCore(private val store: EventStore) {
     /**
      * The next event to glance at (audit BASIC-13): in-progress and upcoming
      * timed events first (an all-day event counts as starting at the end of
-     * its day, so it never hides a timed event on the same day).
+     * its day, so it never hides a timed event on the same day). An event
+     * carried over from an earlier day, such as a trip, counts as all-day
+     * today: it yields to today's own events until they are over.
      * [include] lets display surfaces hide whole calendars (BASIC2-11).
      */
     fun nextEvent(today: LocalDate, nowMinutes: Int, include: (CalEvent) -> Boolean = { true }): CalEvent? {
@@ -693,8 +723,8 @@ class CalendarCore(private val store: EventStore) {
         val horizon = today.plusDays(370)
         val occurrences = eventsBetweenFiltered(today.minusDays(1), horizon, include)
         fun startKey(e: CalEvent): Long {
-            val dayEpoch = e.date.toEpochDay()
-            return if (e.isAllDay) dayEpoch * 1440L + 1439
+            val dayEpoch = maxOf(e.date, today).toEpochDay()
+            return if (e.isAllDay || e.date.isBefore(today)) dayEpoch * 1440L + 1439
             else dayEpoch * 1440L + (e.startMinutes ?: 0)
         }
         fun endKey(e: CalEvent): Long {
