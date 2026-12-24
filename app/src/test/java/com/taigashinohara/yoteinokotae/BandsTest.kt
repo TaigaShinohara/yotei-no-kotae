@@ -44,6 +44,16 @@ class BandsTest {
         assertTrue(BandLogic.weekBands(sunday, map(trip("A", 0, 1)), maxLanes = 0).isEmpty())
     }
 
+    @Test fun oneLineForEachEventWithoutAName() {
+        assertEquals(0, RestLines.fit(space = 40, rest = 0, line = 4, gap = 2))
+        assertEquals(1, RestLines.fit(space = 40, rest = 1, line = 4, gap = 2))
+        assertEquals(5, RestLines.fit(space = 40, rest = 5, line = 4, gap = 2))
+        // Only whole lines, and never outside the day.
+        assertEquals(3, RestLines.fit(space = 16, rest = 9, line = 4, gap = 2))
+        assertEquals(2, RestLines.fit(space = 15, rest = 9, line = 4, gap = 2))
+        assertEquals(0, RestLines.fit(space = -5, rest = 9, line = 4, gap = 2))
+    }
+
     @Test fun namesStayReadableOnEveryStrip() {
         for (night in listOf(false, true)) {
             val ink = if (night) YohakuDark.Ink else YohakuLight.Ink

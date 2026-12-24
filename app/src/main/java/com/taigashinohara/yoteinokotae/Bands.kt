@@ -60,15 +60,37 @@ object BandLogic {
     }
 }
 
+/**
+ * The events that find no room for a name: one thin line each, stacked
+ * under the names in the event's own colour, so a day with seven events
+ * looks heavier than a day with three before anything is read.
+ */
+object RestLines {
+    const val LINE_DP = 2
+    const val GAP_DP = 1
+    /** Fewer than this and three events look like seven: a long name
+     * then keeps to one line to make room. */
+    const val ENOUGH = 3
+
+    /** How many of [rest] lines fit in [space] pixels. */
+    fun fit(space: Int, rest: Int, line: Int, gap: Int): Int =
+        ((space + gap) / (line + gap)).coerceIn(0, maxOf(rest, 0))
+}
+
 /** The pale strip colour behind a name, derived from the event's own
  * colour so custom colours follow the same rule in both themes. */
 object BandColor {
     private const val LIGHT_MIX = 0.20f
     private const val DARK_MIX = 0.30f
+    private const val LINE_MIX = 0.60f
 
-    fun of(eventColor: Int, night: Boolean): Int {
+    fun of(eventColor: Int, night: Boolean): Int = blend(eventColor, night, if (night) DARK_MIX else LIGHT_MIX)
+
+    /** A [RestLines] line: clear enough to count, quieter than a name. */
+    fun line(eventColor: Int, night: Boolean): Int = blend(eventColor, night, LINE_MIX)
+
+    private fun blend(eventColor: Int, night: Boolean, mix: Float): Int {
         val base = if (night) YohakuDark.Ground else YohakuLight.Surface
-        val mix = if (night) DARK_MIX else LIGHT_MIX
         fun channel(shift: Int): Int {
             val c = (eventColor shr shift) and 0xFF
             val b = (base shr shift) and 0xFF
