@@ -164,7 +164,7 @@ class MonthWidgetProvider : AppWidgetProvider() {
                     paint.textSize = 12f * density
                     paint.typeface = if (isToday) boldTypeface else Typeface.DEFAULT
                     canvas.drawText(day.dayOfMonth.toString(), cx, cy + 4.3f * density, paint)
-                    val events = CellLogic.sortedForCell(byDay[day].orEmpty())
+                    val events = CellLogic.sortedForCell(byDay[day].orEmpty(), day)
                     var shown = 1
                     var named: CalEvent? = bands.firstOrNull { c in it.startCol..it.endCol }?.event
                     if (bands.none { c in it.startCol..it.endCol }) {

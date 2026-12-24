@@ -1706,7 +1706,7 @@ class MainActivity : Activity() {
                 cells.addView(
                     buildCell(
                         day, YearMonth.from(day) == month, day == today, holidays[col],
-                        CellLogic.sortedForCell(byDay[day].orEmpty()),
+                        CellLogic.sortedForCell(byDay[day].orEmpty(), day),
                         bands.filter { col in it.startCol..it.endCol }
                     ) { cell, dayEvents, shownBands ->
                         // Names under the date: free lanes first, then the
@@ -1890,7 +1890,7 @@ class MainActivity : Activity() {
                 list.addView(text(OnboardingFlow.emptyHint(onboardingChoice), 12f, grayText))
             }
         }
-        for (e in CellLogic.sortedForCell(dayEvents)) list.addView(eventRow(e, selectedDate))
+        for (e in CellLogic.sortedForCell(dayEvents, selectedDate)) list.addView(eventRow(e, selectedDate))
         return list
     }
 
